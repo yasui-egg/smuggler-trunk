@@ -7,6 +7,10 @@ import {
 } from './grid.js';
 import { itemBanned, bannedList, banLabel, isResale } from './rules.js';
 import { applyIconColors, itemFace, miniIcon, trunkIcon } from './icons.js';
+import { sideEffects } from './forecast.js';
+
+const D = () => CONFIG.deepen || {};
+const LINKS = '①②③④⑤⑥⑦⑧⑨';
 
 const CP = G.CP;
 let S = null;
@@ -123,8 +127,21 @@ function leftPane() {
   if (S.phase === 'checkpoint' && S.cp.side === 'home') {
     h += `<div class="panel"><h2>今日の祖国の検問</h2><div class="req">${S.cp.machinesKnown ? `動く検査機：${machineList(S.cp.machines)}（新聞で知った）` : '<span class="mute">どの検査機が動くかは分からない。</span>'}</div></div>`;
   }
+  if (D().notebook) h += notebookPanel();
   h += `<div class="panel"><h2>${sceneName()}</h2><div class="scene">${sceneLine()}</div></div>`;
   return h;
+}
+
+// 係官の手帳（deepen.notebook〔仮〕）：受けた検査の回数だけ。重みは出さない
+function notebookPanel() {
+  const nb = S.notebook || {};
+  const rows = Object.keys(CONFIG.officers).filter((id) => nb[id]).map((id) => {
+    const c = nb[id];
+    const parts = Object.entries(c).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${CP.checkName(k)} ${v}`);
+    return `<div class="req"><b>${CONFIG.officers[id].name}</b>：${parts.join('／')}</div>`;
+  });
+  return `<div class="panel"><h2>係官の手帳</h2>${rows.join('') || '<div class="mute">まだ窓口に立っていない。</div>'}
+    <div class="mute" style="font-size:11px">窓口で受けた検査の回数（追い検査も含む）。</div></div>`;
 }
 
 // ---------- 中央：トランク ----------
@@ -167,21 +184,35 @@ function centerPane() {
 function trunkChooser() {
   const list = G.selectableTrunks(S);
   if (list.length <= 1 && G.activeTrunk(S)) return '';
-  return `<div>使うトランク：${list.map((t) => `<button data-act="trunk" data-id="${t.id}" class="trunk-btn ${t.id === S.activeTrunk ? 'primary' : ''}">${trunkIcon(t.kind)} ${trunkDef(t).name}</button>`).join(' ')}
+  return `<div>使うトランク：${list.map((t) => `<button data-act="trunk" data-id="${t.id}" class="trunk-btn ${t.id === S.activeTrunk ? 'primary' : ''}">${trunkIcon(t.kind)} ${trunkDef(t).name}${D().stakes ? `<small class="stake">かけた額 ${CP.trunkStake(S, t).total}</small>` : ''}</button>`).join(' ')}
     <span class="mute" style="font-size:12px">（替えると中身は机の上に出る）</span></div>`;
+}
+
+// 見立て表の印：打ち消しが成り立たない副作用の区画に⚠、成り立った組に同じ番号
+function forecastMarks(t) {
+  const marks = {};
+  if (!D().forecast || !G.isPrep(S)) return marks;
+  for (const row of sideEffects(S, t)) {
+    for (const k of row.comps) {
+      marks[k] = marks[k] || [];
+      marks[k].push(row.ok ? (row.link ? LINKS[row.link - 1] || '○' : '') : '⚠');
+    }
+  }
+  return marks;
 }
 
 function layerHtml(t, l) {
   const td = trunkDef(t);
   const c = cell();
   const { comps } = compartmentsOf(t, l);
+  const marks = forecastMarks(t);
   let h = `<div class="layer"><div class="layer-name">${layerName(t, l)}</div>
     <div class="grid" data-layer="${l}" style="width:${td.w * c + 6}px;height:${td.h * c + 6}px">`;
   for (const cp of comps) {
     const proc = t.procs[cp.key];
     const sel = ui.comp === cp.key ? ' sel' : '';
     h += `<div class="comp${proc ? ' proc-' + proc : ''}${sel}" data-act="comp" data-key="${cp.key}" style="left:${cp.x * c}px;top:${cp.y * c}px;width:${cp.w * c}px;height:${cp.h * c}px">
-      <span class="comp-label">${cp.label}${proc ? '・' + CONFIG.procs[proc].mark : ''}</span></div>`;
+      <span class="comp-label">${cp.label}${proc ? '・' + CONFIG.procs[proc].mark : ''}${marks[cp.key] ? `<b class="fc-mark${marks[cp.key].includes('⚠') ? ' warn' : ''}">${[...new Set(marks[cp.key])].join('')}</b>` : ''}</span></div>`;
   }
   for (const k of t.segs.filter((k) => k.startsWith(l + ':'))) h += segHtml(k, true, t.hollows.includes(k));
   if (ui.mode === 'segs') for (const k of allSegments(t, l)) if (!t.segs.includes(k)) h += segHtml(k, false, false);
@@ -371,6 +402,24 @@ function compPanel() {
   return h + '</div>';
 }
 
+// 見立て表（deepen.forecast）と、明日動く検査機（deepen.dayHint）
+function forecastPanel() {
+  const t = G.activeTrunk(S);
+  if (!D().forecast || !t) return '';
+  const rows = sideEffects(S, t);
+  // 明日の検査機：隠れ家では公示（敵国）、敵国では新聞に出たときだけ（祖国）
+  let tomorrow = null;
+  if (D().dayHint && S.forecast && (S.forecast.side === 'enemy' || S.forecast.shown)) tomorrow = S.forecast.machines;
+  const body = rows.map((row) => {
+    let hint = '';
+    if (tomorrow) hint = tomorrow[row.check] ? `<span class="day-on">明日${CONFIG.checks[row.check]}が動く</span>` : `<span class="day-off">明日${CONFIG.checks[row.check]}は動かない</span>`;
+    const mark = row.ok ? `<span class="fc-ok">${row.link ? LINKS[row.link - 1] || '✓' : '✓'}</span>` : '<span class="fc-warn">⚠</span>';
+    return `<div class="fc-row${!row.ok && tomorrow && tomorrow[row.check] ? ' hot' : ''}">${mark} ${esc(row.text)} ${hint}</div>`;
+  }).join('');
+  return `<div class="panel"><h2>見立て表</h2>${body || '<div class="mute">今の組み方に、規則から分かる副作用はない。</div>'}
+    <div class="mute" style="font-size:11px">組んだ結果として規則から分かることだけ。検査機が動くか、確率で決まること、禁制品が見つかるかは出ない。⚠＝打ち消しが成り立っていない、同じ番号＝打ち消し合っている区画。</div></div>`;
+}
+
 function requestsPanel() {
   const rows = S.requests.map((r) => {
     const who = r.type === 'family' ? '家庭の頼み' : '組織のノルマ';
@@ -383,7 +432,7 @@ function requestsPanel() {
 
 function prepRight() {
   const side = G.currentSide(S);
-  let h = selectedPanel() + compPanel() + requestsPanel();
+  let h = selectedPanel() + compPanel() + forecastPanel() + requestsPanel();
   if (side === 'home' && S.rationNote) h += `<div class="panel"><h2>配給</h2><div class="req">${esc(S.rationNote)}（机の上に置いた）</div></div>`;
   const goods = G.marketList(S);
   const black = side === 'home';
@@ -409,8 +458,15 @@ function prepRight() {
     ${!chk.ok ? `<div class="bad">${esc(chk.msg)}</div>` : ''}
     ${chk.ok && chk.discard ? `<div class="bad">机の上の品${chk.discard}個は捨てていくことになる。</div>` : ''}
     ${chk.ok && chk.store ? `<div class="mute">机の上の品${chk.store}個は棚に入れていく。</div>` : ''}
+    ${D().stakes && G.activeTrunk(S) ? stakeLine(G.activeTrunk(S)) : ''}
     <button class="primary" data-act="depart" ${chk.ok ? '' : 'disabled'}>${CONFIG.sides[dest].entering}検問へ</button></div>`;
   return h;
+}
+
+// このトランクにかけた額（deepen.stakes〔仮〕）
+function stakeLine(t) {
+  const { total, parts: p } = CP.trunkStake(S, t);
+  return `<div class="req">このトランクにかけた額 <b>${total}</b>（トランク${p.trunk}・加工${p.procs}・改造${p.mods}・中の品${p.items}）。拘束されると全部失う。</div>`;
 }
 
 function sellAllHtml() {

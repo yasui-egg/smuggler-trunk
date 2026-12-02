@@ -155,3 +155,14 @@ table.market td.num { text-align: right; }
 .xc.bad { outline: 2px solid var(--banned); outline-offset: -3px; }
 .xc.camo { border: 2px dotted #fff; }
 .enemy-mark, .thin-mark { background: #fffdf7; color: #555; border: 1px solid #999; padding: 0 1px; border-radius: 2px; margin-left: 1px; }
+
+/* ---------- 深める〔仮〕 ---------- */
+.fc-mark { margin-left: 3px; font-weight: normal; color: #2f6b3a; }
+.fc-mark.warn { color: var(--bad); }
+.fc-row { font-size: 12px; padding: 2px 0; border-bottom: 1px dotted var(--line); }
+.fc-row.hot { background: #f7e1d6; }
+.fc-ok { color: #2f6b3a; }
+.fc-warn { color: var(--bad); }
+.day-on { font-size: 11px; background: #e3a93d; color: #2b2312; padding: 0 3px; border-radius: 2px; }
+.day-off { font-size: 11px; color: var(--mute); }
+.stake { display: block; font-size: 10px; opacity: .8; }

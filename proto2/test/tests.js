@@ -3,6 +3,7 @@ import { CONFIG } from '../src/config.js';
 import * as G from '../src/game.js';
 import { trunkItems, allComps, compartmentsOf, segKey, itemCells } from '../src/grid.js';
 import { itemBanned, rollMachines } from '../src/rules.js';
+import { sideEffects } from '../src/forecast.js';
 
 const CP = G.CP;
 const results = [];
@@ -425,6 +426,187 @@ for (const careful of [false, true]) {
     results.push({ name: `  結末の内訳: ${JSON.stringify(reasons)}（8往復を終えた季 ${full}/200）`, ok: true });
   });
 }
+
+// ---------- deepen をすべてオフにすると、深める前と同じ動きになる ----------
+// 決まった手順で数季を回し、終わりの状態を指紋にして、深める前（2026-12-02）の値と比べる。
+function fingerprintSeason(seed) {
+  const s = G.newGame(seed);
+  let guard = 0, k = 0;
+  const trail = [];
+  const pickIdx = (n) => (k++ * 7 + seed.length) % n;
+  while (s.phase !== 'end' && guard++ < 600) {
+    if (G.isPrep(s)) {
+      for (const i of [...s.items]) if (G.sellInfo(s, i) && !s.requests.some((q) => q.kind === i.kind)) G.sell(s, i.id);
+      const type = s.phase === 'prepHome' ? 'family' : 'org';
+      for (const q of s.requests.filter((x) => x.type === type)) if (!s.items.some((i) => i.kind === q.kind)) G.buy(s, q.kind);
+      trail.push('m' + s.money);
+      const m = G.marketList(s);
+      if (m.length) G.buy(s, m[pickIdx(m.length)].kind);
+      if (G.atWorkbench(s)) {
+        const t = G.activeTrunk(s);
+        if (!t.segs.length) for (let y = 0; y < 3; y++) G.toggleSegment(s, segKey(1, 'v', 2, y));
+        for (const c of allComps(t)) for (const p of Object.keys(CONFIG.procs)) G.applyProc(s, c.key, p);
+        G.cutPart(s, 'handle');
+      }
+      for (const i of G.handItems(s)) G.autoPack(s, i.id);
+      G.declareAllLegal(s);
+      if (!G.departCheck(s).ok) for (const i of G.handItems(s)) G.discard(s, i.id);
+      G.depart(s, true);
+    } else if (s.phase === 'checkpoint') {
+      if (s.cp.stage === 'observe') G.cpCross(s);
+      else if (CP.readyToFinish(s)) { G.cpFinish(s); trail.push(s.cp.suspicion + s.cp.outcome[0] + s.cp.log.length); }
+      else { const acts = CP.availableActions(s); const a = acts[pickIdx(acts.length)]; G.cpAct(s, a.id, a.items?.[0]?.id); }
+    } else if (s.phase === 'resultEnemy') G.continueFromEnemy(s);
+    else G.nextRound(s);
+  }
+  let h = 2166136261;
+  for (const ch of trail.join(',')) h = Math.imul(h ^ ch.codePointAt(0), 16777619) >>> 0;
+  return [s.round, s.money, s.trust.family, s.trust.org, s.exposure, s.stats.arrests, s.items.length, s.end?.ending, h.toString(36)].join('/');
+}
+const BASELINE = { // 深める前（2026-12-02）に取った値
+  fpA: '6/71/3/0/2/2/0/組織に切られた/6gy1z9',
+  fpB: '5/66/1/0/2/2/0/組織に切られた/7bs2np',
+  fpC: '6/6/1/0/2/2/0/組織に切られた/6gz441',
+  fpD: '5/80/1/0/1/2/0/組織に切られた/18gncog',
+  fpE: '6/10/0/0/2/2/0/家庭の信頼を失い、偽装が崩れた/1fhfqk8',
+};
+test('deepen をすべてオフにすると、深める前と同じ動きになる', () => {
+  if (CONFIG.deepen) for (const k of Object.keys(CONFIG.deepen)) eq(CONFIG.deepen[k], false, 'deepen.' + k + ' の既定はオフ');
+  const got = {};
+  for (const seed of ['fpA', 'fpB', 'fpC', 'fpD', 'fpE']) got[seed] = fingerprintSeason(seed);
+  results.push({ name: '  指紋: ' + JSON.stringify(got), ok: true });
+  for (const [seed, v] of Object.entries(BASELINE)) eq(got[seed], v, seed);
+});
+
+// ---------- 深める〔仮〕の仕組み（設定でオンにしたときだけ効く） ----------
+function withDeepen(flags, fn) {
+  const saved = { ...CONFIG.deepen };
+  for (const k of flags) CONFIG.deepen[k] = true;
+  try { return fn(); } finally { Object.assign(CONFIG.deepen, saved); }
+}
+
+test('見立て表：鉛張りの紛れ、蝋封と綿詰め、偽の底と壁、重さの差を出す', () => {
+  const s = fresh('fc1', 'metal'); // 金属ケース：区画6、壁1
+  vline(s, 1, 2);
+  for (let k = 0; k < 3; k++) hand(s, 'lead');
+  G.applyProc(s, comp(s, 1, 0, 0).key, 'lead');
+  let rows = sideEffects(s, G.activeTrunk(s));
+  const lead = rows.find((r) => r.id === 'lead');
+  eq(lead.ok, false); assert(/缶詰は0マス/.test(lead.text), lead.text);
+  assert(rows.some((r) => r.id === 'metalCase'), '金属ケースの行');
+  // 真上を缶詰で埋めると紛れる
+  for (let y = 0; y < 3; y++) for (let x = 0; x < 2; x++) put(s, 'cans', grid(0, x, y));
+  rows = sideEffects(s, G.activeTrunk(s));
+  eq(rows.find((r) => r.id === 'lead').ok, true);
+  assert(rows.find((r) => r.id === 'lead').link, '打ち消しの組に番号');
+  // 蝋封と綿詰め
+  vline(s, 0, 2);
+  hand(s, 'wax'); hand(s, 'cotton');
+  G.applyProc(s, comp(s, 0, 3, 0).key, 'wax');
+  eq(sideEffects(s, G.activeTrunk(s)).find((r) => r.id === 'wax').ok, false);
+  G.applyProc(s, comp(s, 1, 3, 0).key, 'cotton');
+  eq(sideEffects(s, G.activeTrunk(s)).find((r) => r.id === 'wax').ok, true, '真下が綿詰め');
+  // 重さの差（鉛張り6マス＋缶詰6つ×2、申告なし）
+  const w = sideEffects(s, G.activeTrunk(s)).find((r) => r.id === 'weight');
+  assert(/\+18/.test(w.text), w.text);
+});
+
+test('追い検査：鉛張りの影で疑い2になると、その区画を狙って見る（中の金属も見つかる）', () => withDeepen(['targetedEscalation', 'reasonLog'], () => {
+  const s = fresh('te1');
+  vline(s, 1, 2);
+  for (let k = 0; k < 3; k++) hand(s, 'lead');
+  G.applyProc(s, comp(s, 1, 0, 0).key, 'lead');
+  const p = put(s, 'precision', grid(1, 0, 0));
+  CP.enterCheckpoint(s, 'enemy', ALL);
+  s.officers[s.cp.officer].marked = true; // 疑い1から
+  s.cp.procedure = ['xray', 'lookShallow', 'lookShallow'];
+  CP.beginCrossing(s);
+  while (!CP.readyToFinish(s)) CP.act(s, 'none');
+  assert(s.cp.log.some((l) => /X線で下段Aに黒い影/.test(l.text)), '理由が出る');
+  assert(s.cp.log.some((l) => /（狙い）/.test(l.text)), '狙った目視が入る');
+  assert(!s.items.includes(p), '鉛張りの中の精密部品が見つかる');
+}));
+
+test('追い検査：蝋封の鈍い音なら、その区画を開けて中の匂いの品も見つける', () => withDeepen(['targetedEscalation'], () => {
+  const s = fresh('te2');
+  s.tension = 5;
+  vline(s, 1, 2);
+  hand(s, 'wax');
+  G.applyProc(s, comp(s, 1, 0, 0).key, 'wax');
+  const m = put(s, 'medicine', grid(1, 0, 0));
+  CP.enterCheckpoint(s, 'home', ALL);
+  s.cp.officer = 'young';
+  s.officers.young.marked = true;
+  s.cp.procedure = ['tap', 'lookShallow', 'lookShallow'];
+  CP.beginCrossing(s);
+  while (!CP.readyToFinish(s)) CP.act(s, 'none');
+  assert(s.cp.log.some((l) => /区画を開ける/.test(l.text)), '区画を開ける目視');
+  assert(!s.items.includes(m), '蝋封の中の薬が見つかる');
+}));
+
+test('追い検査：重さの差なら秤をもう一度（偽の申告書の許容は効かない）。オフなら深い目視', () => {
+  const run = () => {
+    const s = fresh('te3');
+    put(s, 'liquor', grid(1, 0, 0)); put(s, 'liquor', grid(1, 1, 0)); // 重さ6、申告なし
+    CP.enterCheckpoint(s, 'enemy', ALL);
+    s.cp.officer = 'rules';
+    s.officers.rules.marked = true;
+    s.cp.procedure = ['scale', 'lookShallow', 'lookShallow'];
+    CP.beginCrossing(s);
+    while (!CP.readyToFinish(s)) CP.act(s, 'none');
+    return s.cp.log.map((l) => l.text).join('\n');
+  };
+  assert(/秤（もう一度）/.test(withDeepen(['targetedEscalation'], run)), 'オンなら秤をもう一度');
+  assert(!/もう一度/.test(run()), 'オフなら今までどおり');
+});
+
+test('係官の手帳：係官ごとに受けた検査を数える', () => {
+  const s = fresh('nb1');
+  rig(s, 'enemy', 'rules', ['scale', 'tap', 'scale'], ALL);
+  eq(s.notebook.rules.scale, 2);
+  eq(s.notebook.rules.tap, 1);
+});
+
+test('生活費：往復の終わりに払う。払えないと所持金0で家庭の信頼−1', () => withDeepen(['livingCost'], () => {
+  const s = fresh('lc1');
+  s.money = 50; s.phase = 'resultHome'; s.skipNext = true;
+  G.nextRound(s);
+  eq(s.money, 50 - CONFIG.livingCost.perRound);
+  const f = s.trust.family;
+  s.money = 3; s.phase = 'resultHome'; s.skipNext = true;
+  G.nextRound(s);
+  eq(s.money, 0);
+  eq(s.trust.family, f - 1);
+}));
+
+test('売り崩れ：同じ往復で同じ品を売るたびに値が下がり、次の往復で戻る', () => withDeepen(['saturation'], () => {
+  const s = fresh('sa1');
+  s.phase = 'prepEnemy';
+  const a = hand(s, 'precision'), b = hand(s, 'precision');
+  const p1 = G.sellInfo(s, a).gross;
+  G.sell(s, a.id);
+  const p2 = G.sellInfo(s, b).gross;
+  eq(p2, Math.floor(p1 / (s.drift.precision || 1) * (s.drift.precision || 1) * (1 - CONFIG.saturation.perSale)) , '2つ目は15%下がる');
+  s.phase = 'resultHome'; G.nextRound(s);
+  eq(Object.keys(s.soldCount).length, 0, '次の往復で戻る');
+}));
+
+test('賭け金：トランクにかけた額を数え、拘束されると失った額が出る', () => withDeepen(['stakes'], () => {
+  const s = fresh('st1');
+  s.tension = 1;
+  vline(s, 1, 2);
+  for (let k = 0; k < 3; k++) hand(s, 'lead');
+  G.applyProc(s, comp(s, 1, 0, 0).key, 'lead');
+  put(s, 'record', grid(0, 0, 0)); put(s, 'jeans', grid(0, 2, 0));
+  const st = CP.trunkStake(s, G.activeTrunk(s));
+  eq(st.parts.procs, 45, '鉛板3枚');
+  eq(st.parts.items, 30, 'レコード15＋ジーンズ15');
+  rig(s, 'home', 'young', ['lookShallow', 'tap', 'tap'], ALL);
+  assert(s.cp.arrested);
+  G.cpFinish(s);
+  // 拘束の前に見つかった品は没収済みなので、失うのはトランク・加工と残った品
+  assert(s.result.lines.some((l) => /失った額 45（トランク0・加工45/.test(l)), s.result.lines.join(' / '));
+}));
 
 // ---------- 表示 ----------
 const out = document.getElementById('out');

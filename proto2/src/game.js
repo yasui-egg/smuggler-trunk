@@ -96,6 +96,7 @@ function startRound(s) {
   s.result = null;
   s.cp = null;
   s.blackBuys = 0;
+  s.soldCount = {}; // 売り崩れ用：この往復に市場で売った数
   if (s.trunks.length === 0) {
     addTrunk(s, CONFIG.loanTrunk, 'hideout', s.round);
     s.trust.org = clampTrust(s.trust.org - CONFIG.loanTrustLoss);
@@ -289,6 +290,8 @@ export function sell(s, itemId) {
   const info = sellInfo(s, item);
   if (!info) return fail('ここでは売れない');
   s.money += info.net;
+  s.soldCount = s.soldCount || {};
+  s.soldCount[item.kind] = (s.soldCount[item.kind] || 0) + 1;
   for (const key of item.traces || []) s.soldTraces.push({ kind: item.kind, key });
   removeItem(s, item);
   if (itemDef(item).cat === 'goods' || item.kind === 'xplate') s.stats.carried += 1;
@@ -644,14 +647,21 @@ export function cpFinish(s) {
   s.result = { cp: s.cp.summary, log: [...s.cp.log], side, lines: [...(s.cp.afterLines || [])] };
   if (side === 'enemy') {
     if (!s.cp.arrested) deliver(s, 'family');
-    else s.result.lines.push('送還される。トランクと中身をすべて失った。正体露見度 +1');
+    else s.result.lines.push('送還される。トランクと中身をすべて失った。正体露見度 +1' + lostText(s));
     s.phase = 'resultEnemy';
   } else {
-    if (s.cp.arrested) s.result.lines.push('トランクと中身をすべて失った。正体露見度 +1');
+    if (s.cp.arrested) s.result.lines.push('トランクと中身をすべて失った。正体露見度 +1' + lostText(s));
     settle(s);
     s.phase = 'resultHome';
   }
   return ok();
+}
+
+function lostText(s) {
+  const l = s.cp.lostStake;
+  if (!l) return '';
+  const p = l.parts;
+  return `。失った額 ${l.total}（トランク${p.trunk}・加工${p.procs}・改造${p.mods}・中の品${p.items}）`;
 }
 
 function deliver(s, type) {
@@ -721,6 +731,16 @@ function roundEnd(s, daysUsed) {
     }
   }
   applyTraces(s);
+  // 生活費（deepen.livingCost〔仮〕）
+  if (CONFIG.deepen?.livingCost) {
+    const cost = CONFIG.livingCost.perRound;
+    if (s.money >= cost) { s.money -= cost; lines.push(`生活費を払った。−${cost}`); }
+    else {
+      s.money = 0;
+      s.trust.family = clampTrust(s.trust.family - 1);
+      lines.push(`生活費が払えない（${cost}）。所持金は0。家庭の信頼 −1`);
+    }
+  }
   for (const t of s.trunks) {
     if (t.lastUsed.enemy !== s.round && t.lastUsed.home !== s.round) {
       t.fam.enemy = Math.max(0, t.fam.enemy - 1);

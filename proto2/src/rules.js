@@ -91,6 +91,8 @@ export function sellPrice(state, item, side) {
     if (side === 'enemy') p *= drift(state, item.kind);
   }
   if (state.shortage && state.shortage.round === state.round && state.shortage.kind === item.kind) p *= state.shortage.mult;
+  // 売り崩れ（deepen.saturation〔仮〕）：同じ往復で同じ品を売るたびに値が下がる
+  if (CONFIG.deepen?.saturation) p *= Math.max(CONFIG.saturation.floor, 1 - CONFIG.saturation.perSale * (state.soldCount?.[item.kind] || 0));
   p *= item.valueMult ?? 1;
   return Math.floor(p);
 }

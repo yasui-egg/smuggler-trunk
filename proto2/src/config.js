@@ -247,6 +247,26 @@ export const CONFIG = {
     xray: { name: 'X線の影', price: 300, note: '準備画面で、真上から重ねた影が出る' },
   },
 
+  // ---------- 試作2を深める〔仮〕 ----------
+  // docs/requests/2026-12-02_試作2_組む・検問・お金を深める.md。どれもやすいが選ぶ前の案。
+  // すべて false で、深める前の試作2と同じ動き。URL の ?deepen=forecast,stakes（all ですべて）でも切り替えられる。
+  deepen: {
+    forecast: false,            // 4.1 見立て表：今のトランクの副作用の一覧と、打ち消しの印
+    dayHint: false,             // 4.2 公示・新聞の「明日動く検査機」を見立て表の行に出す
+    targetedEscalation: false,  // 5.1 疑い2の追い検査を、疑いを上げた原因に向ける
+    reasonLog: false,           // 5.2 疑いが上がるたびに理由を1行出す
+    notebook: false,            // 5.3 係官ごとに受けた検査の回数を手帳に数える
+    livingCost: false,          // 6.1 往復の終わりに生活費
+    saturation: false,          // 6.2 同じ往復で同じ品を売るたびに値が下がる
+    stakes: false,              // 6.3 トランクにかけた額を見せる。拘束で失った額を出す
+  },
+  forecastOpts: {
+    weightNeedsScale: false,    // 〔仮〕true にすると、見立て表の「重さの差」は秤の機械（30）を据え付けたあとだけ出る
+  },
+  livingCost: { perRound: 10 }, // 〔仮〕往復ごとの生活費
+  saturation: { perSale: 0.15, floor: 0.5 }, // 〔仮〕1つ売るごとに売値−15%、下限は5割
+  checksExtra: { lookComp: '目視（区画を開ける）' }, // 追い検査で使う検査の名前
+
   // 拠点の棚。敵国の家の棚（10.5章の保留）は、ここに { id:'enemyHome', side:'enemy', ... } を足せば画面と規則に出る。
   storages: [
     { id: 'hideout', name: '隠れ家の棚', side: 'home', capacity: 10 },

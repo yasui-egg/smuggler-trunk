@@ -9,6 +9,24 @@ import {
 import { itemBanned, rollMachines } from './rules.js';
 
 const C = () => CONFIG.checkpoint;
+const D = () => CONFIG.deepen || {};
+export const checkName = (c) => CONFIG.checks[c] || CONFIG.checksExtra?.[c] || c;
+
+// 疑いの理由の言い方（deepen.reasonLog）
+const CAUSE_TEXT = {
+  found: '禁制品が見つかった', material: '申告していない材料が見つかった', fakePlate: 'X線盤が偽物と見破られた',
+  leadShadow: 'X線で{c}に黒い影', metalCase: '金属ケースの中が映らない', weight: '申告と重さが合わない',
+  wax: '{c}の蝋封が鈍い音', mismatch: '偽の底で外寸と内寸が食い違った', dirty: '汚れ物に犬が反応した',
+  start: '始まりから', fakeDecl: '偽の申告書を見破られた', bribe: '賄賂で怒らせた',
+};
+export function causeText(trunk, c) {
+  let where = '';
+  if (trunk && c.where && c.where.includes(':')) {
+    const comp = allComps(trunk).find((x) => x.key === c.where);
+    if (comp) where = compName(trunk, comp);
+  }
+  return (CAUSE_TEXT[c.cause] || c.cause).replace('{c}', where || '区画');
+}
 
 export function activeTrunk(state) {
   return state.trunks.find((t) => t.id === state.activeTrunk) || null;
@@ -101,6 +119,36 @@ export function xrayShadow(state, trunk, forState = state) {
   return { cells, opaque, offGrid, w: td.w, h: td.h };
 }
 
+// ---------- 賭け金（deepen.stakes〔仮〕）：このトランクにかけた額 ----------
+const matCost = (needs) => Object.entries(needs).reduce((a, [m, n]) => a + CONFIG.items[m].buy * n, 0);
+export function itemValue(item) {
+  const d = CONFIG.items[item.kind];
+  if (d.cat === 'made') {
+    const from = CONFIG.items[d.from].buy;
+    const extra = Object.values(CONFIG.remakes).filter((r) => r.from === d.from && CONFIG.remakes[item.kind] === r).reduce((a, r) => a + matCost(r.needs), 0);
+    return from + extra;
+  }
+  return d.buy || 0;
+}
+export function trunkStake(state, trunk) {
+  const td = trunkDef(trunk);
+  const parts = { trunk: td.price || 0, procs: 0, mods: 0, items: 0 };
+  for (const c of allComps(trunk)) {
+    const p = trunk.procs[c.key];
+    if (!p) continue;
+    const needs = {};
+    for (const [m, v] of Object.entries(CONFIG.procs[p].needs)) needs[m] = v === 'perTwoCells' ? Math.ceil(c.w * c.h / 2) : v;
+    parts.procs += matCost(needs);
+  }
+  const mod = (k, n = 1) => { parts.mods += n * (matCost(CONFIG.mods[k].needs) + CONFIG.mods[k].cost); };
+  if (trunk.pocket) mod('pocket');
+  if (trunk.lock) mod('lock');
+  if (trunk.hollows.length) mod('hollow', trunk.hollows.length);
+  if (trunk.fakeDecl) parts.mods += matCost(CONFIG.fakeDecl.needs);
+  for (const i of trunkItems(state, trunk.id)) parts.items += itemValue(i);
+  return { total: parts.trunk + parts.procs + parts.mods + parts.items, parts };
+}
+
 // ---------- 当番・検査機・手順 ----------
 function rollDay(state, machines = null) {
   const cp = state.cp;
@@ -163,6 +211,8 @@ export function beginCrossing(state) {
   cp.stage = 'window';
   cp.startSources = startSuspicionSources(state, cp.side, cp.officer, trunk);
   cp.suspicion = startSuspicion(cp.startSources);
+  cp.causes = []; // 疑いを上げた原因の記録（測定・理由の表示・追い検査に使う）
+  if (cp.suspicion) cp.causes.push({ cause: 'start', n: cp.suspicion, check: null, where: null });
   state.officers[cp.officer].marked = false;
   cp.declaredIds = [...declaredSet(state)];
   cp.fakeDecl = !!trunk.fakeDecl;
@@ -174,6 +224,7 @@ export function beginCrossing(state) {
     if (chance(state, od.fakeDeclCatch)) {
       cp.fakeDecl = false;
       bump(cp, od.fakeDeclPenalty);
+      cp.causes.push({ cause: 'fakeDecl', n: od.fakeDeclPenalty, check: null, where: null });
       cp.log.push({ kind: 'event', text: `申告書を読まれ、偽物だと見破られた。疑い +${od.fakeDeclPenalty}` });
     } else {
       cp.log.push({ kind: 'event', text: '申告書を読まれたが、何も言われなかった。' });
@@ -189,11 +240,18 @@ function afterChange(state) {
   if (!cp.escalated && cp.suspicion >= C().escalateAt) {
     cp.escalated = true;
     const extra = [];
-    if (!(cp.side === 'enemy' && trunkDef(trunk).enemyNoDeepOnEscalate)) extra.push({ check: 'lookDeep' });
+    let why = '';
+    if (!(cp.side === 'enemy' && trunkDef(trunk).enemyNoDeepOnEscalate)) {
+      if (D().targetedEscalation) {
+        const t = targetedCheck(state, trunk);
+        extra.push(t.entry);
+        why = t.why;
+      } else extra.push({ check: 'lookDeep' });
+    }
     if (cp.machines.xray) extra.push({ check: 'xray' });
     if (cp.machines.dog) extra.push({ check: 'dog' });
     cp.queue.push(...extra);
-    cp.log.push({ kind: 'event', text: `疑いが${C().escalateAt}になった。最後に ${extra.map((e) => CONFIG.checks[e.check]).join('・') || '（追加なし）'} が加わる。` });
+    cp.log.push({ kind: 'event', text: `疑いが${C().escalateAt}になった${why ? `（${why}）` : ''}。最後に ${extra.map((e) => checkName(e.check)).join('・') || '（追加なし）'} が加わる。` });
   }
   if (cp.suspicion >= C().arrestAt || cp.found >= C().arrestFinds) {
     cp.arrested = true;
@@ -202,9 +260,34 @@ function afterChange(state) {
   }
 }
 
+// 疑いを先に上げた原因に向けた追い検査（deepen.targetedEscalation〔仮〕）
+function targetedCheck(state, trunk) {
+  const cp = state.cp;
+  // 始まりの疑い（見覚え・亡命事件など）は鞄の中身と関係がないので、狙う原因にしない（仮置き）
+  const first = (cp.causes || []).find((c) => c.n > 0 && c.cause !== 'start');
+  const comp = first?.where ? allComps(trunk).find((x) => x.key === first.where) : null;
+  const why = first ? causeText(trunk, first) : '';
+  if (first?.cause === 'leadShadow' && comp) {
+    const stack = allComps(trunk).filter((o) => o.key === comp.key || (o.layer !== comp.layer && o.x < comp.x + comp.w && comp.x < o.x + o.w && o.y < comp.y + comp.h && comp.y < o.y + o.h));
+    return { entry: { check: 'lookDeep', comps: stack.map((o) => o.key) }, why };
+  }
+  if (first?.cause === 'wax' && comp) return { entry: { check: 'lookComp', comps: [comp.key] }, why };
+  if (first?.cause === 'mismatch') {
+    const reach = !trunk.lock || chance(state, C().lockDeepReach);
+    return { entry: { check: 'lookDeep', includeFB: reach, lockSaved: !reach }, why };
+  }
+  if (first?.cause === 'weight') return { entry: { check: 'scale', noFakeTol: true }, why };
+  if (first?.cause === 'dirty' && comp) return { entry: { check: 'lookShallow', comps: [comp.key], ignoreDirty: true }, why };
+  return { entry: { check: 'lookDeep' }, why };
+}
+
 export function runNextStep(state) {
   const cp = state.cp;
   const entry = cp.queue.shift();
+  // 係官の手帳（deepen.notebook）：係官ごとに受けた検査の回数
+  state.notebook = state.notebook || {};
+  const nb = (state.notebook[cp.officer] = state.notebook[cp.officer] || {});
+  nb[entry.check] = (nb[entry.check] || 0) + 1;
   const res = performCheck(state, entry);
   cp.log.push({ kind: 'step', check: entry.check, ...res });
   afterChange(state);
@@ -231,7 +314,7 @@ function within(comp, cells) {
 }
 
 // 隣の区画（同じ段で辺が接する、または真上・真下の段で重なる）
-function adjacentComps(trunk, comp) {
+export function adjacentComps(trunk, comp) {
   const out = [];
   for (const c of allComps(trunk)) {
     if (c.key === comp.key) continue;
@@ -261,7 +344,10 @@ export function performCheck(state, entry) {
   let found = [];
   const caughtPlates = [];
   let delta = 0;
-  const label = CONFIG.checks[entry.check] + (entry.includeFB ? '（偽の底まで）' : '');
+  const causes = [];
+  const up = (cause, n, where = null) => { delta += n; causes.push({ cause, n, where }); };
+  const label = checkName(entry.check) + (entry.includeFB ? '（偽の底まで）' : '') + (entry.comps ? '（狙い）' : '') + (entry.noFakeTol ? '（もう一度）' : '');
+  const inTarget = (i) => !entry.comps || (i.loc.space === 'grid' && entry.comps.includes(compOfItem(trunk, i)?.key));
   const lookTargets = targets.filter((t) => has(t, 'look'));
   // 偽物の流通のあと、祖国の目視でX線盤を見破る
   const plateCheck = (seen) => {
@@ -274,11 +360,11 @@ export function performCheck(state, entry) {
 
   switch (entry.check) {
     case 'lookShallow': {
-      const comps = compartmentsOf(trunk, 0).comps;
+      const comps = compartmentsOf(trunk, 0).comps.filter((c) => !entry.comps || entry.comps.includes(c.key));
       const looked = [], skipped = [];
       const seen = [];
       for (const c of comps) {
-        if (dirtyCovered(state, trunk, c)) {
+        if (!entry.ignoreDirty && dirtyCovered(state, trunk, c)) {
           skipped.push(c);
           markTrace(lookTargets.filter((i) => i.loc.space === 'grid' && compOfItem(trunk, i)?.key === c.key), cp.officer, 'dirty');
           continue;
@@ -289,7 +375,16 @@ export function performCheck(state, entry) {
       found = seen.filter((i) => lookTargets.includes(i));
       plateCheck(seen);
       hiddenSpaces();
-      scope = `上段の${looked.map((c) => c.label).join('・') || '（なし）'}を開けた` + (skipped.length ? `（${skipped.map((c) => c.label).join('・')}は汚れ物で見なかった）` : '');
+      scope = `上段の${looked.map((c) => c.label).join('・') || '（なし）'}を開けた` + (entry.ignoreDirty ? '（汚れ物をどけて）' : '') + (skipped.length ? `（${skipped.map((c) => c.label).join('・')}は汚れ物で見なかった）` : '');
+      break;
+    }
+    case 'lookComp': {
+      // 追い検査：区画を開けて中まで見る。性質によらず、禁制品と申告していない材料を見つける（仮置き）
+      const comps = allComps(trunk).filter((c) => entry.comps.includes(c.key));
+      const seen = items.filter(inTarget);
+      found = seen.filter((i) => targets.includes(i));
+      plateCheck(seen);
+      scope = `${comps.map((c) => compName(trunk, c)).join('・')}を開けて中まで見た`;
       break;
     }
     case 'lookDeep': {
@@ -298,7 +393,7 @@ export function performCheck(state, entry) {
         if (jarFilled(state, trunk, c) && chance(state, C().jarSkipChance)) skippedBy.push(c);
       }
       const seen = [];
-      for (const i of items.filter((x) => x.loc.space === 'grid')) {
+      for (const i of items.filter((x) => x.loc.space === 'grid' && inTarget(x))) {
         if (i.loc.layer > 0 && skippedBy.some((c) => within(c, itemCells(i)))) {
           if (lookTargets.includes(i)) markTrace([i], cp.officer, 'jar');
           continue;
@@ -310,10 +405,12 @@ export function performCheck(state, entry) {
       else {
         markTrace(fbItems.filter((i) => lookTargets.includes(i)), cp.officer, entry.lockSaved ? 'lock' : 'falseBottom');
       }
-      found = seen.filter((i) => lookTargets.includes(i));
+      // 狙った目視（追い検査）は、区画の中身を手に取って見るので性質によらず見つける（仮置き）
+      found = seen.filter((i) => (entry.comps ? targets : lookTargets).includes(i));
       plateCheck(seen);
       hiddenSpaces();
-      scope = `上段を外し、${Array.from({ length: td.layers }, (_, l) => layerName(trunk, l)).join('・')}を見た`;
+      scope = entry.comps ? `${allComps(trunk).filter((c) => entry.comps.includes(c.key)).map((c) => compName(trunk, c)).join('・')}を外して見た`
+        : `上段を外し、${Array.from({ length: td.layers }, (_, l) => layerName(trunk, l)).join('・')}を見た`;
       if (skippedBy.length) scope += `（${skippedBy.map((c) => '上段' + c.label).join('・')}の瓶詰めの下は見なかった）`;
       if (entry.includeFB) scope += '。偽の底の下まで見た';
       break;
@@ -321,7 +418,7 @@ export function performCheck(state, entry) {
     case 'xray': {
       scope = '真上から全段を重ねて見た';
       if (td.xrayOpaque) {
-        delta += td.xraySuspicion;
+        up('metalCase', td.xraySuspicion);
         notes.push('ケースの中が映らない。');
         break;
       }
@@ -340,7 +437,7 @@ export function performCheck(state, entry) {
       }
       for (const c of leadComps) {
         if (cellsCoveredByCans(state, trunk, c.layer, c.cells)) notes.push(`${compName(trunk, c)}の黒い影は缶詰に紛れた。`);
-        else { delta += C().leadShadowSuspicion; notes.push(`${compName(trunk, c)}の形の黒い影が映った。`); }
+        else { up('leadShadow', C().leadShadowSuspicion, c.key); notes.push(`${compName(trunk, c)}の形の黒い影が映った。`); }
       }
       break;
     }
@@ -349,11 +446,11 @@ export function performCheck(state, entry) {
       const actual = actualWeight(state, trunk);
       const decl = items.filter((i) => declared.has(i.id)).reduce((s, i) => s + itemDef(i).weight, 0) + self;
       const baseTol = od.scaleTol ?? C().defaultScaleTol;
-      const tol = baseTol + (cp.fakeDecl ? CONFIG.fakeDecl.scaleTolBonus : 0);
+      const tol = baseTol + (cp.fakeDecl && !entry.noFakeTol ? CONFIG.fakeDecl.scaleTolBonus : 0);
       const diff = Math.abs(actual - decl);
       scope = 'トランクごと秤に載せた';
       if (diff > tol) {
-        delta += C().scaleFailSuspicion;
+        up('weight', C().scaleFailSuspicion);
         notes.push('申告と重さが合わない。');
         cp.queue.unshift({ check: 'lookDeep' });
       } else {
@@ -383,23 +480,23 @@ export function performCheck(state, entry) {
       if (smellTargets.some((t) => canceled.has(t.id))) notes.push('犬は鼻を鳴らして通り過ぎた。');
       // 汚れ物（禁制でないもの）に反応すると疑い+1
       const dirty = items.filter((i) => i.kind === 'dirty' && !inWax(i) && !smellTargets.includes(i));
-      if (dirty.length) { delta += C().dirtyDogSuspicion; notes.push('犬が汚れ物に吠えた。'); }
+      if (dirty.length) { up('dirty', C().dirtyDogSuspicion, dirty.find((d) => d.loc.space === 'grid') ? compOfItem(trunk, dirty.find((d) => d.loc.space === 'grid')).key : null); notes.push('犬が汚れ物に吠えた。'); }
       break;
     }
     case 'tap': {
       scope = 'トランクを叩いて寸法を測った';
       if (td.tapImmune) { notes.push('布の鞄は叩いても音がしない。'); break; }
-      let thud = false;
+      let thud = null;
       for (const c of allComps(trunk).filter((x) => trunk.procs[x.key] === 'wax')) {
         const muffled = adjacentComps(trunk, c).some((a) => trunk.procs[a.key] === 'cotton');
         if (muffled) markTrace(compItems(state, trunk, c).filter((i) => targets.includes(i)), cp.officer, 'cotton');
-        else thud = true;
+        else thud = thud || c;
       }
-      if (thud) { delta += C().waxThudSuspicion; notes.push('鈍い音がした。'); }
+      if (thud) { up('wax', C().waxThudSuspicion, thud.key); notes.push('鈍い音がした。'); }
       const fbs = falseBottoms(trunk);
       const fbItems = items.filter((i) => i.loc.space === 'fb');
       if (fbs.length > td.wall) {
-        delta += C().falseBottomMismatchSuspicion;
+        up('mismatch', C().falseBottomMismatchSuspicion);
         notes.push('外寸と内寸が食い違う。');
         const reach = !trunk.lock || chance(state, C().lockDeepReach);
         cp.queue.unshift({ check: 'lookDeep', includeFB: reach, lockSaved: !reach });
@@ -418,16 +515,18 @@ export function performCheck(state, entry) {
     state.items = state.items.filter((x) => x.id !== i.id);
     state.declaration = state.declaration.filter((id) => id !== i.id);
     cp.confiscated.push(i.kind);
-    delta += C().findSuspicion;
+    up(caughtPlates.includes(i) ? 'fakePlate' : contraband ? 'found' : 'material', C().findSuspicion, i.loc.space === 'grid' ? compOfItem(trunk, i)?.key ?? null : i.loc.space);
     if (contraband) cp.found += 1;
     foundNames.push(itemDef(i).name + (caughtPlates.includes(i) ? '（偽物と見破られた）' : contraband ? '' : '（未申告の材料）'));
   }
   bump(cp, delta);
+  for (const c of causes) cp.causes.push({ ...c, check: entry.check });
   let text = `${label}：${scope}。`;
   text += foundNames.length ? `${foundNames.join('、')} が見つかり没収。` : '何も見つからない。';
   if (notes.length) text += ' ' + notes.join(' ');
   if (delta) text += ` 疑い ${delta > 0 ? '+' : ''}${delta}`;
-  return { text, found: foundNames, delta };
+  if (D().reasonLog && causes.length) text += `　【理由】${causes.map((c) => `${causeText(trunk, { ...c })} → 疑い+${c.n}`).join('、')}`;
+  return { text, found: foundNames, delta, causes };
 }
 
 // 窓口の手
@@ -480,6 +579,7 @@ export function act(state, actionId, itemId) {
       state.money -= a.cost;
       if (b.type === 'raise') {
         bump(cp, b.amount);
+        cp.causes.push({ cause: 'bribe', n: b.amount, check: null, where: null });
         text = `賄賂を差し出した。係官の顔色が変わった。疑い +${b.amount}`;
       } else if (b.type === 'fixed') {
         state.officers[cp.officer].bribeCost += b.costStep;
@@ -489,6 +589,7 @@ export function act(state, actionId, itemId) {
         const good = chance(state, b.chance);
         const d = good ? b.good : b.bad;
         bump(cp, d);
+        if (d > 0) cp.causes.push({ cause: 'bribe', n: d, check: null, where: null });
         text = `${a.cost}を握らせた。` + (good ? `受け取った。疑い ${d}` : `怒らせた。疑い +${d}`);
       }
       break;
@@ -521,6 +622,7 @@ export function finishCheckpoint(state) {
   const trunk = activeTrunk(state);
   cp.afterLines = [];
   if (cp.arrested) {
+    if (D().stakes) cp.lostStake = trunkStake(state, trunk);
     state.items = state.items.filter((i) => !(i.loc.t === 'trunk' && i.loc.trunk === trunk.id));
     state.trunks = state.trunks.filter((t) => t.id !== trunk.id);
     state.activeTrunk = null;
