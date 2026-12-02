@@ -17,6 +17,7 @@ export function newGame(seed) {
     seed: String(seed),
     rng: seedFromString(seed),
     round: 1,
+    roundLimit: CONFIG.season.rounds, // 拘束で飛ばした往復を数えないときは、ここが延びる
     phase: 'prepHome',
     money: CONFIG.season.startMoney,
     trust: { ...CONFIG.trust.start },
@@ -40,6 +41,7 @@ export function newGame(seed) {
     daysThisRound: 0,
     stats: { carried: 0, arrests: 0 },
     news: [],
+    soldTraces: [], // 細工で通した品を売った記録。往復の終わりに係官の警戒になる
     end: null,
   };
   for (const [id, o] of Object.entries(CONFIG.officers)) {
@@ -77,22 +79,34 @@ function startRound(s) {
   s.daysThisRound = 0;
   s.result = null;
   s.cp = null;
-  if (s.trunks.length === 0) { endSeason(s, 'noTrunk'); s.phase = 'end'; return; }
-  const homeGoods = goodsOf('home');
-  const enemyThings = [...goodsOf('enemy'), ...Object.keys(CONFIG.items).filter((k) => CONFIG.items[k].cat === 'material')];
-  const count = (type) => s.requests.filter((r) => r.type === type).length;
-  if (count('family') < CONFIG.requests.maxPerType) {
-    s.requests.push({ id: newId(s), type: 'family', kind: pick(s, homeGoods), days: CONFIG.requests.days, from: s.round });
+  if (s.trunks.length === 0) {
+    // トランクをすべて失ったら、組織が貸してくれる。そのかわり組織の信頼が下がる
+    addTrunk(s, CONFIG.loanTrunk, 'hideout', s.round);
+    s.trust.org = clampTrust(s.trust.org - CONFIG.loanTrustLoss);
+    s.news.push({ round: s.round, text: `トランクをすべて失った。組織が${CONFIG.trunks[CONFIG.loanTrunk].name}を貸してくれた。組織の信頼 −${CONFIG.loanTrustLoss}` });
+    if (s.trust.org <= 0) { endSeason(s, 'orgZero'); s.phase = 'end'; return; }
   }
-  if (count('org') < CONFIG.requests.maxPerType) {
-    s.requests.push({ id: newId(s), type: 'org', kind: pick(s, enemyThings), days: CONFIG.requests.days, from: s.round });
-  }
+  addRequests(s);
   const offer = chance(s, CONFIG.flea.noneChance) ? null : pick(s, CONFIG.flea.offers);
   s.flea = { offer, bought: false };
   // 使えるトランクがあれば選んでおく
   if (!activeTrunk(s)) {
     const avail = trunksAtBase(s);
     s.activeTrunk = avail[0]?.id ?? null;
+  }
+}
+
+// 頼みとノルマは合わせて maxTotal まで。往復ごとに各種1つまで足す。少ない方から、同じなら半々で。
+function addRequests(s) {
+  const homeGoods = goodsOf('home');
+  const enemyThings = [...goodsOf('enemy'), ...Object.keys(CONFIG.items).filter((k) => CONFIG.items[k].cat === 'material')];
+  const count = (type) => s.requests.filter((r) => r.type === type).length;
+  let order = ['family', 'org'];
+  if (count('org') < count('family') || (count('org') === count('family') && chance(s, 0.5))) order = ['org', 'family'];
+  for (const type of order) {
+    if (s.requests.length >= CONFIG.requests.maxTotal) break;
+    const kind = type === 'family' ? pick(s, homeGoods) : pick(s, enemyThings);
+    s.requests.push({ id: newId(s), type, kind, days: CONFIG.requests.days, from: s.round });
   }
 }
 
@@ -222,6 +236,7 @@ export function sell(s, itemId) {
   const info = sellInfo(s, item);
   if (!info) return fail('ここでは売れない');
   s.money += info.net;
+  for (const key of item.traces || []) s.soldTraces.push({ kind: item.kind, key });
   removeItem(s, item);
   if (itemDef(item).cat === 'goods') s.stats.carried += 1;
   return ok();
@@ -527,6 +542,7 @@ function roundEnd(s, daysUsed) {
       lines.push(`${r.type === 'family' ? '家庭の頼み' : '組織のノルマ'}（${CONFIG.items[r.kind].name}）が期限切れ。信頼 −${CONFIG.requests.trustLoss}`);
     }
   }
+  applyTraces(s);
   for (const t of s.trunks) {
     if (t.lastUsed.enemy !== s.round && t.lastUsed.home !== s.round) {
       t.fam.enemy = Math.max(0, t.fam.enemy - 1);
@@ -536,9 +552,27 @@ function roundEnd(s, daysUsed) {
   if (s.exposure >= CONFIG.season.exposureLimit) return endSeason(s, 'exposure');
   if (s.trust.family <= 0) return endSeason(s, 'familyZero');
   if (s.trust.org <= 0) return endSeason(s, 'orgZero');
-  if (s.round >= CONFIG.season.rounds) return endSeason(s, null);
+  if (s.round >= s.roundLimit) return endSeason(s, null);
   drawEvent(s);
   if (s.exposure >= CONFIG.season.exposureLimit) return endSeason(s, 'exposure');
+}
+
+// 細工で通した品が市場に出回ると、通した係官がかわされた検査を警戒するようになる。
+// 係官の重みは画面に出さず、新聞に「出回っている」とだけ載せる。
+function applyTraces(s) {
+  if (!s.soldTraces.length) return;
+  const kinds = new Set();
+  for (const { kind, key } of s.soldTraces) {
+    const [officerId, check] = key.split(':');
+    CP.raiseAlert(s, officerId, check);
+    kinds.add(kind);
+  }
+  s.soldTraces = [];
+  for (const kind of kinds) {
+    const text = `${CONFIG.items[kind].name}が市場に出回っている、と新聞が書いた。`;
+    s.news.push({ round: s.round, text });
+    s.result.lines.push(`新聞：${text}`);
+  }
 }
 
 function drawEvent(s) {
@@ -576,6 +610,7 @@ export function nextRound(s) {
   if (s.skipNext) {
     s.skipNext = false;
     s.round += 1;
+    if (!CONFIG.season.skipCountsAsRound) s.roundLimit += 1;
     s.cp = null;
     s.result = { lines: ['拘束の後で動けない。この往復は過ぎていく。'], skipped: true };
     roundEnd(s, 0);

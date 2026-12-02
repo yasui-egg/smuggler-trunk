@@ -62,13 +62,14 @@ test('二重底の中は目視（深い）で見えず、打診で見つかる',
   void cp;
 });
 
-test('消音材があれば打診は効かず、警戒が上がる', () => {
+test('消音材があれば打診は効かず、その場では警戒は上がらない（品に跡が残る）', () => {
   const s = G.newGame('t3'); s.tension = 5;
   const t = G.activeTrunk(s); t.mods.push('doubleBottom', 'silencer');
   const h = place(s, 'furhat', 0, 3);
   rigCheckpoint(s, 'enemy', 'rules', ['tap', 'tap', 'tap'], { lookShallow: true, scale: true, tap: true });
   assert(s.items.includes(h));
-  eq(s.officers.rules.alert.tap, 3);
+  eq(s.officers.rules.alert.tap, undefined);
+  eq(JSON.stringify(h.traces), JSON.stringify(['rules:tap']));
 });
 
 test('X線：鉛箔は見破られず黒い塊で疑い+1、缶詰の紛れ', () => {
@@ -77,7 +78,8 @@ test('X線：鉛箔は見破られず黒い塊で疑い+1、缶詰の紛れ', ()
   const cp = rigCheckpoint(s, 'enemy', 'rules', ['xray', 'lookShallow', 'lookShallow'], { lookShallow: true, scale: true, tap: true, xray: true });
   assert(s.items.includes(p));
   eq(cp.suspicion, 1);
-  eq(s.officers.rules.alert.xray, 1);
+  eq(s.officers.rules.alert.xray, undefined);
+  eq(JSON.stringify(p.traces), JSON.stringify(['rules:xray']));
 });
 
 test('X線：金属ケースは中が映らないが疑い+1', () => {
@@ -125,9 +127,67 @@ test('禁制品2つで拘束。トランクを失い露見度+1', () => {
   const cp = rigCheckpoint(s, 'home', 'young', ['lookShallow', 'tap', 'tap'], { lookShallow: true, scale: true, tap: true });
   assert(cp.arrested);
   G.cpFinish(s);
-  eq(s.exposure, 1);
+  const amnesty = s.news.some((n) => /恩赦/.test(n.text)) ? 1 : 0; // 往復の終わりの出来事で恩赦を引くと1下がる
+  eq(s.exposure + amnesty, 1);
   assert(!s.trunks.some((t) => t.id === tid));
   eq(s.skipNext, true);
+  G.nextRound(s);
+  eq(s.phase, 'resultSkip');
+  eq(s.roundLimit, CONFIG.season.rounds + 1, '飛ばした往復は数えない');
+});
+
+test('細工で通した品を売ると、往復の終わりにその係官のその検査が警戒される', () => {
+  const s = G.newGame('tr1');
+  const it = { id: s.nextId++, kind: 'precision', loc: { t: 'hand' }, leaded: true, valueMult: 1, traces: ['rules:xray'] };
+  s.items.push(it);
+  s.phase = 'prepEnemy';
+  eq(G.sell(s, it.id).ok, true);
+  eq(s.officers.rules.alert.xray, undefined, '売った時点ではまだ');
+  s.phase = 'resultHome'; s.skipNext = true;
+  G.nextRound(s);
+  eq(s.officers.rules.alert.xray, 1);
+  assert(s.news.some((n) => /精密部品が市場に出回っている/.test(n.text)), '新聞に載る');
+});
+
+test('頼みとノルマは合わせて2つまで', () => {
+  const s = G.newGame('rq1');
+  eq(s.requests.length, 2);
+  eq(new Set(s.requests.map((r) => r.type)).size, 2, '最初は1つずつ');
+  eq(s.requests[0].days, 6);
+  s.phase = 'resultHome';
+  G.nextRound(s);
+  assert(s.requests.length <= 2);
+});
+
+test('開始時の疑いは足し算（亡命事件＋目をつけられている＝2）', () => {
+  const s = G.newGame('ss1');
+  CP.enterCheckpoint(s, 'enemy');
+  s.defectionRound = s.round;
+  s.officers[s.cp.officer].marked = true;
+  CP.beginCrossing(s);
+  eq(s.cp.startSources.length, 2);
+  assert(s.cp.suspicion >= 2);
+});
+
+test('トランクがすべてなくなると、組織が布の鞄を貸して信頼−1', () => {
+  const s = G.newGame('ln1');
+  s.trunks = []; s.activeTrunk = null;
+  s.phase = 'resultHome';
+  G.nextRound(s);
+  eq(s.phase, 'prepHome');
+  eq(s.trunks.length, 1);
+  eq(s.trunks[0].kind, CONFIG.loanTrunk);
+  eq(s.trust.org, CONFIG.trust.start.org - CONFIG.loanTrustLoss);
+  assert(G.activeTrunk(s), '貸された鞄が選ばれている');
+});
+
+test('表向きの品と材料は、どちらでも買値の半分で売り戻せる（分け前なし）', () => {
+  const s = G.newGame('rs1');
+  const lead = { id: s.nextId++, kind: 'lead', loc: { t: 'hand' }, leaded: false, valueMult: 1 };
+  s.items.push(lead);
+  eq(G.sellInfo(s, lead).net, Math.floor(CONFIG.items.lead.buy * CONFIG.resaleMult));
+  s.phase = 'prepEnemy';
+  eq(G.sellInfo(s, lead).net, Math.floor(CONFIG.items.lead.buy * CONFIG.resaleMult));
 });
 
 test('疑い2で最後に追加検査が加わる', () => {

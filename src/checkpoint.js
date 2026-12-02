@@ -30,12 +30,22 @@ export function officerWeights(state, officerId, machines, side) {
   return entries;
 }
 
-function raiseAlert(state, officerId, check, cp) {
+// 係官の、その検査の重みを+1する（上限まで）。市場に品が出回ったと分かったときに game.js から呼ぶ。
+export function raiseAlert(state, officerId, check) {
   const o = CONFIG.officers[officerId];
   const st = state.officers[officerId];
-  const base = cp.side === 'home' && check === 'dog' ? C().homeDogWeight : o.weights[check] ?? 0;
+  const base = o.side === 'home' && check === 'dog' ? C().homeDogWeight : o.weights[check] ?? 0;
   const cur = st.alert[check] || 0;
   if (base + cur < C().alertCap) st.alert[check] = cur + 1;
+}
+
+// 細工で検査をかわした品に、どの係官のどの検査をかわしたかを残す。その場では警戒は上がらない。
+function markTrace(items, officerId, trick) {
+  const key = `${officerId}:${CONFIG.alertMap[trick]}`;
+  for (const i of items) {
+    i.traces = i.traces || [];
+    if (!i.traces.includes(key)) i.traces.push(key);
+  }
 }
 
 export function startSuspicionSources(state, side, officerId, trunk) {
@@ -186,9 +196,9 @@ export function performCheck(state, entry) {
         notes.push('ケースの中が映らない。');
         break;
       }
-      let evaded = false;
+      const evaded = [];
       for (const i of targets.filter((t) => has(t, 'metal'))) {
-        if (i.leaded) { evaded = true; continue; }
+        if (i.leaded) { evaded.push(i); continue; }
         const cans = neighbors(state, i).filter((n) => n.kind === 'cans').length;
         if (!state.newXray && cans >= C().camouflageCans) {
           if (chance(state, C().camouflageDetect)) found.push(i);
@@ -199,7 +209,7 @@ export function performCheck(state, entry) {
         delta += C().leadBlobSuspicion;
         notes.push('黒い塊が映った。');
       }
-      if (evaded) raiseAlert(state, cp.officer, CONFIG.alertMap.leadFoil, cp);
+      markTrace(evaded, cp.officer, 'leadFoil');
       break;
     }
     case 'scale': {
@@ -215,7 +225,7 @@ export function performCheck(state, entry) {
         cp.queue.unshift({ check: 'lookDeep' });
       } else {
         notes.push('重さは申告どおり。');
-        if (cp.fakeDecl && diff > baseTol) raiseAlert(state, cp.officer, CONFIG.alertMap.fakeDecl, cp);
+        if (cp.fakeDecl && diff > baseTol) markTrace(items.filter((i) => !declared.has(i.id)), cp.officer, 'fakeDecl');
       }
       break;
     }
@@ -225,15 +235,15 @@ export function performCheck(state, entry) {
       for (const d of items.filter((i) => i.kind === 'deodorizer')) {
         for (const n of neighbors(state, d)) if (has(n, 'smell')) canceled.add(n.id);
       }
-      let soapUsed = false;
+      const bySoap = new Set();
       for (const s of items.filter((i) => i.kind === 'soap')) {
         let cap = td.soapPower || 1;
         for (const n of neighbors(state, s)) {
           if (cap <= 0) break;
           if (smellTargets.some((t) => t.id === n.id) && !canceled.has(n.id)) {
             canceled.add(n.id);
+            bySoap.add(n.id);
             cap -= 1;
-            soapUsed = true;
           }
         }
       }
@@ -241,7 +251,9 @@ export function performCheck(state, entry) {
       const hid = smellTargets.some((t) => canceled.has(t.id));
       if (hid) {
         notes.push('犬は鼻を鳴らして通り過ぎた。');
-        raiseAlert(state, cp.officer, soapUsed ? CONFIG.alertMap.soap : CONFIG.alertMap.deodorizer, cp);
+        const hidden = smellTargets.filter((t) => canceled.has(t.id));
+        markTrace(hidden.filter((t) => bySoap.has(t.id)), cp.officer, 'soap');
+        markTrace(hidden.filter((t) => !bySoap.has(t.id)), cp.officer, 'deodorizer');
       }
       break;
     }
@@ -250,7 +262,7 @@ export function performCheck(state, entry) {
       if (trunk.mods.includes('doubleBottom')) {
         if (trunk.mods.includes('silencer')) {
           notes.push('鈍い音。何も分からなかった。');
-          raiseAlert(state, cp.officer, CONFIG.alertMap.silencer, cp);
+          markTrace(items.filter((i) => inDoubleBottom(state, i)), cp.officer, 'silencer');
         } else {
           delta += C().tapHollowSuspicion;
           notes.push('底が空洞の音を立てた。');

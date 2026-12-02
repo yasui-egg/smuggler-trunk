@@ -9,6 +9,7 @@ export const CONFIG = {
     tensionMin: 0,
     tensionMax: 5,
     exposureLimit: 3,     // 正体露見度がこれに達すると季が終わる
+    skipCountsAsRound: false, // 拘束の後で飛ばした往復を8往復に数えるか（数えないので季が1往復延びる）
   },
 
   trust: {
@@ -26,8 +27,8 @@ export const CONFIG = {
   cut: { normal: 0.2, reduced: 0.1 },
 
   requests: {
-    maxPerType: 2,        // 仮置き：家庭の頼み・組織のノルマ、それぞれ2つまで
-    days: 4,              // 仮置き：期限2往復 = 4日（1往復 = 検問2回 = 2日）
+    maxTotal: 2,          // 家庭の頼みと組織のノルマを合わせて2つまで
+    days: 6,              // 期限3往復 = 6日（1往復 = 検問2回 = 2日）。見送り1回で1日減る
     daysPerRound: 2,
     trustGain: 1,
     trustLoss: 1,
@@ -42,7 +43,7 @@ export const CONFIG = {
     arrestAt: 3,          // 疑いがこれになったら拘束
     arrestFinds: 2,       // 同じ検問で禁制品がこれだけ見つかったら拘束
     findSuspicion: 1,     // 禁制品・未申告の材料が見つかったときの疑い
-    startSuspicionMode: 'max', // 仮置き：開始時の疑いの加算元が重なったとき 'max'（1のまま）か 'sum'（足す）
+    startSuspicionMode: 'sum', // 開始時の疑いの加算元が重なったとき 'sum'（足す）か 'max'（1のまま）
     startSuspicion: 1,    // 「疑いが1から始まる」の1
     markedAt: 2,          // この疑い以上で通過すると「目をつけられる」
     familiarAt: 2,        // 見覚えがこれ以上で疑いが1から
@@ -126,7 +127,9 @@ export const CONFIG = {
     },
   },
 
-  // 細工でかわした検査 → 警戒が上がる検査
+  // 細工でかわした検査 → 警戒が上がる検査。
+  // 係官はだまされたことに気づかない。細工で通した品を市場で売ると、往復の終わりに「出回っている」と新聞に載り、
+  // その品を通した係官の、かわされた検査の重みが+1になる。
   alertMap: { leadFoil: 'xray', soap: 'dog', deodorizer: 'dog', silencer: 'tap', fakeDecl: 'scale' },
 
   // 品。w×h は 幅×高さ（仮置き：仕様の「1×2」を幅1・高さ2と読む。回せるので遊びには響かない）
@@ -161,7 +164,7 @@ export const CONFIG = {
   catNames: { goods: '運ぶ品', cover: '表向き', material: '材料', craft: '細工' },
 
   unbannedSellMult: 0.6,   // 行き先で禁制でないときの売値
-  coverSellable: false,    // 仮置き：表向きの品と材料は売れない（捨てるだけ）
+  resaleMult: 0.5,         // 表向きの品と材料は、どちらの市場でも買値のこの割合で売り戻せる（分け前は取られない：仮置き）
 
   // 禁止品目：その緊張度以上で禁止。キーは「入る側」。
   bans: {
@@ -177,6 +180,9 @@ export const CONFIG = {
   },
   startingTrunks: ['oldLeather', 'cloth'],
   maxTrunks: 4,
+  // トランクがすべてなくなったら、組織がこのトランクを貸し、組織の信頼が下がる
+  loanTrunk: 'cloth',       // 仮置き：貸すトランクの種類
+  loanTrustLoss: 1,
   flea: { noneChance: 0.25, offers: ['metal', 'fine'] },
 
   crafts: {
@@ -185,6 +191,51 @@ export const CONFIG = {
     doubleBottom: { name: '二重底', needs: { newpart: 1, leather: 1 }, kind: 'mod', note: '底の段が隠し場所になる。打診で分かる' },
     silencer: { name: '消音材', needs: { leather: 1 }, kind: 'mod', note: '打診を無効にする' },
     fakeDecl: { name: '偽の申告書', needs: { forms: 1 }, kind: 'doc', requiresOrgTrust: 3, scaleTolBonus: 2, note: 'その検問で秤の許容+2' },
+  },
+
+  // 品とトランクのアイコン。image にパス（index.html からの相対）を書くとその画像に替わる。null なら仮のアイコン。
+  // 画像は16×16か32×32の白黒PNGを想定。白黒の形を mask にして ink の色で塗る。imagePx の大きさで、ぼかさずに出す。
+  // abbr（略字）・色はすべて仮置き。
+  icons: {
+    imagePx: 32,          // 画像を出す大きさ（16pxの画像なら2倍、32pxなら等倍）
+    // 種類ごとの地の色と、画像を塗る色。落ち着いた少ない色数（仮置き）
+    colors: {
+      goods:    { bg: '#cfb27a', ink: '#3d2f17' },
+      cover:    { bg: '#c4bca8', ink: '#35322a' },
+      material: { bg: '#98a9ad', ink: '#1f2b2e' },
+      craft:    { bg: '#a5ac86', ink: '#2a2e1c' },
+      trunk:    { bg: '#8c7656', ink: '#f3ead8' },
+    },
+    banned: '#a8322a',    // 禁制品の枠の色
+    // 角に出す性質の印（重さは数字で右下に出す）
+    propMarks: { look: '目', metal: '金', smell: '匂' },
+    hollowMark: '空',     // 二重底を付けたトランクの印
+    items: {
+      precision:  { abbr: '精', image: null },
+      watch:      { abbr: '時', image: null },
+      liquor:     { abbr: '酒', image: null },
+      furhat:     { abbr: '帽', image: null },
+      medicine:   { abbr: '薬', image: null },
+      record:     { abbr: 'レコ', image: null },
+      jeans:      { abbr: 'ジー', image: null },
+      radio:      { abbr: 'ラジ', image: null },
+      magazine:   { abbr: '誌', image: null },
+      clothes:    { abbr: '衣', image: null },
+      cans:       { abbr: '缶', image: null },
+      soap:       { abbr: '鹸', image: null },
+      lead:       { abbr: '鉛', image: null },
+      solvent:    { abbr: '溶', image: null },
+      leather:    { abbr: '革', image: null },
+      forms:      { abbr: '書', image: null },
+      newpart:    { abbr: '新', image: null },
+      deodorizer: { abbr: '消', image: null },
+    },
+    trunks: {
+      oldLeather: { abbr: '革鞄', image: null },
+      cloth:      { abbr: '布', image: null },
+      metal:      { abbr: '金属', image: null },
+      fine:       { abbr: '上等', image: null },
+    },
   },
 
   // 拠点の棚。敵国の家の棚（試作2以降）は、ここに { id:'enemyHome', side:'enemy', ... } を足せば画面と規則に出る。
@@ -209,6 +260,5 @@ export const CONFIG = {
     exposure: '正体が露見した',
     familyZero: '家庭の信頼を失い、偽装が崩れた',
     orgZero: '組織に切られた',
-    noTrunk: 'トランクをすべて失った',  // 仮置き
   },
 };

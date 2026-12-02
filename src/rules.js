@@ -49,13 +49,20 @@ export function canBuyHere(kind, side) {
 export function canSellHere(kind, side) {
   const d = CONFIG.items[kind];
   if (d.cat === 'goods') return d.origin !== side; // 仮置き：品は買った側の反対でだけ売れる
-  return CONFIG.coverSellable && d.cat === 'cover';
+  return isResale(kind);
+}
+
+// 表向きの品と材料は、どちらの市場でも買値の一部で売り戻せる
+export function isResale(kind) {
+  const c = CONFIG.items[kind].cat;
+  return c === 'cover' || c === 'material';
 }
 
 // 売値（分け前を引く前）
 export function sellPrice(state, item, side) {
   const d = CONFIG.items[item.kind];
   if (!canSellHere(item.kind, side)) return 0;
+  if (isResale(item.kind)) return Math.floor(d.buy * CONFIG.resaleMult);
   let p = d.sell;
   if (!isBanned(state, item.kind, side)) p *= CONFIG.unbannedSellMult;
   if (state.shortage && state.shortage.round === state.round && state.shortage.kind === item.kind) {
@@ -67,6 +74,6 @@ export function sellPrice(state, item, side) {
 
 export function netSellPrice(state, item, side) {
   const gross = sellPrice(state, item, side);
-  if (side !== 'home') return gross;
+  if (side !== 'home' || isResale(item.kind)) return gross;
   return gross - Math.floor(gross * orgCut(state));
 }

@@ -2,7 +2,8 @@
 import { CONFIG } from './config.js';
 import * as G from './game.js';
 import { itemDef, trunkDef, trunkItems, itemSize, canPlace } from './grid.js';
-import { isBanned, bannedList, other } from './rules.js';
+import { isBanned, bannedList, other, isResale } from './rules.js';
+import { applyIconColors, itemFace, miniIcon, trunkIcon } from './icons.js';
 
 const CP = G.CP;
 let S = null;          // ゲームの状態
@@ -13,6 +14,7 @@ export function mount(state, newGameFn) {
   S = state;
   onNewGame = newGameFn;
   ui.selected = null;
+  applyIconColors();
   render();
 }
 
@@ -53,8 +55,8 @@ export function render() {
 }
 
 function topBar() {
-  const r = Math.min(S.round, CONFIG.season.rounds);
-  return `<span>往復 <b>${r}</b>/${CONFIG.season.rounds}</span>
+  const r = Math.min(S.round, S.roundLimit);
+  return `<span>往復 <b>${r}</b>/${S.roundLimit}</span>
     <span>所持金 <b>${S.money}</b></span>
     <span>家庭の信頼 <b>${S.trust.family}</b></span>
     <span>組織の信頼 <b>${S.trust.org}</b></span>
@@ -118,7 +120,7 @@ function centerPane() {
   } else {
     const td = trunkDef(t);
     const mods = t.mods.map((m) => CONFIG.crafts[m].name);
-    h += `<div class="trunk-wrap"><div><b>${td.name}</b>　${td.w}×${td.h}　自重${td.selfWeight}　改造枠${t.mods.length}/${td.modSlots}${mods.length ? '（' + mods.join('・') + '）' : ''}${t.fakeDecl ? '　<b>偽の申告書を添付</b>' : ''}</div>
+    h += `<div class="trunk-wrap"><div>${trunkIcon(t.kind, t.mods)} <b>${td.name}</b>　${td.w}×${td.h}　自重${td.selfWeight}　改造枠${t.mods.length}/${td.modSlots}${mods.length ? '（' + mods.join('・') + '）' : ''}${t.fakeDecl ? '　<b>偽の申告書を添付</b>' : ''}</div>
       <div class="mute" style="font-size:12px">${td.note}　見覚え 敵${t.fam.enemy}/祖${t.fam.home}</div>
       ${gridHtml(t)}</div>`;
   }
@@ -136,7 +138,7 @@ function centerPane() {
 function trunkChooser() {
   const list = G.selectableTrunks(S);
   if (list.length <= 1 && G.activeTrunk(S)) return '';
-  return `<div>使うトランク：${list.map((t) => `<button data-act="trunk" data-id="${t.id}" ${t.id === S.activeTrunk ? 'class="primary"' : ''}>${trunkDef(t).name}</button>`).join(' ')}
+  return `<div>使うトランク：${list.map((t) => `<button data-act="trunk" data-id="${t.id}" class="trunk-btn ${t.id === S.activeTrunk ? 'primary' : ''}">${trunkIcon(t.kind, t.mods)} ${trunkDef(t).name}</button>`).join(' ')}
     <span class="mute" style="font-size:12px">（替えると中身は机の上に出る）</span></div>`;
 }
 
@@ -165,21 +167,23 @@ function itemClasses(i) {
   return cls;
 }
 
-function itemLabel(i) {
-  const d = itemDef(i);
-  const props = d.props.map((p) => CONFIG.propNames[p]).join('');
+function badgesHtml(i) {
   const badges = [];
   if (i.leaded) badges.push('<span class="lead">鉛</span>');
-  if (S.declaration.includes(i.id)) badges.push('申');
+  if (S.declaration.includes(i.id)) badges.push('<span class="decl-mark">申</span>');
   if (i.uses !== undefined) badges.push(`残${i.uses}`);
-  return `${esc(d.name)}<br><span class="mute">${props}${props ? '・' : ''}${d.weight}</span><span class="badges">${badges.join(' ')}</span>`;
+  return badges.length ? `<span class="badges">${badges.join(' ')}</span>` : '';
 }
 
+// トランクの中の品：形どおりの四角に、アイコン（画像か略字）・性質の印・重さ
+function itemLabel(i) {
+  return itemFace(i.kind) + badgesHtml(i);
+}
+
+// 机の上・棚の品：1マスのアイコンと名前
 function chip(i) {
   const d = itemDef(i);
-  const props = d.props.map((p) => CONFIG.propNames[p]).join('');
-  const sz = `${d.w}×${d.h}`;
-  return `<span class="chip ${itemClasses(i)}" data-item="${i.id}">${esc(d.name)} <span class="mute">${sz} ${props} 重${d.weight}</span>${i.leaded ? ' <span class="lead" style="background:#333;color:#fff;padding:0 2px">鉛</span>' : ''}${i.uses !== undefined ? ` 残${i.uses}` : ''}</span>`;
+  return `<span class="chip ${itemClasses(i)}" data-item="${i.id}" title="${esc(d.name)} ${d.w}×${d.h}">${miniIcon(i.kind)}<span class="chip-name">${esc(d.name)}<span class="mute"> ${d.w}×${d.h}</span></span>${badgesHtml(i)}</span>`;
 }
 
 // ---------- 右：場面ごと ----------
@@ -204,7 +208,7 @@ function selectedPanel() {
   if (S.crafts.leadFoil > 0 && !i.leaded) btn.push(`<button data-act="foil" data-id="${i.id}">鉛箔で包む</button>`);
   btn.push(`<button data-act="discard" data-id="${i.id}">捨てる</button>`);
   const dest = G.destination(S);
-  return `<div class="panel"><h2>選んだ品：${esc(d.name)}</h2>
+  return `<div class="panel"><h2>選んだ品：${miniIcon(i.kind, 'inline')} ${esc(d.name)}</h2>
     <div class="req">${CONFIG.catNames[d.cat]}　${d.w}×${d.h}　性質：${d.props.map((p) => CONFIG.propNames[p]).join('・') || 'なし'}　重さ${d.weight}${i.valueMult < 1 ? `　値下がり×${i.valueMult.toFixed(2)}` : ''}</div>
     <div class="req">${CONFIG.sides[dest].entering}とき：${isBanned(S, i.kind, dest) ? '<b class="bad">禁制</b>' : '禁制ではない'}</div>
     <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">${btn.join('')}</div></div>`;
@@ -214,7 +218,7 @@ function requestsPanel() {
   const rows = S.requests.map((r) => {
     const who = r.type === 'family' ? '家庭の頼み' : '組織のノルマ';
     const where = r.type === 'family' ? '敵国の家へ' : '隠れ家へ';
-    return `<div class="req">${who}：<b>${nm(r.kind)}</b>を${where}　残り${r.days}日</div>`;
+    return `<div class="req">${who}：${miniIcon(r.kind, 'inline')} <b>${nm(r.kind)}</b>を${where}　残り${r.days}日</div>`;
   });
   return `<div class="panel"><h2>頼み・ノルマ</h2>${rows.join('') || '<div class="mute">なし</div>'}
     <div class="mute" style="font-size:11px">トランクに入っていれば着いたとき自動で渡す。1往復 = 2日、見送り1回 = 1日。</div></div>`;
@@ -228,9 +232,9 @@ function prepRight() {
   h += `<div class="panel"><h2>${side === 'home' ? '祖国の市場' : '敵国の市場'}</h2><table class="market">
     ${goods.map((g) => {
       const d = CONFIG.items[g.kind];
-      return `<tr><td>${d.name}</td><td class="mute">${CONFIG.catNames[d.cat]}</td><td class="mute">${d.w}×${d.h} ${d.props.map((p) => CONFIG.propNames[p]).join('')} 重${d.weight}</td><td class="num">${g.price}</td><td><button class="small" data-act="buy" data-kind="${g.kind}" ${S.money < g.price ? 'disabled' : ''}>買う</button></td></tr>`;
+      return `<tr><td>${miniIcon(g.kind, 'inline' + (isBanned(S, g.kind, G.destination(S)) ? ' banned' : ''))}</td><td>${d.name}</td><td class="mute">${CONFIG.catNames[d.cat]}</td><td class="mute">${d.w}×${d.h} ${d.props.map((p) => CONFIG.propNames[p]).join('')} 重${d.weight}</td><td class="num">${g.price}</td><td><button class="small" data-act="buy" data-kind="${g.kind}" ${S.money < g.price ? 'disabled' : ''}>買う</button></td></tr>`;
     }).join('')}</table>
-    <div class="mute" style="font-size:11px">売れるのは${side === 'home' ? '敵国' : '祖国'}の品。行き先で禁制なら満額、禁制でなければ6割。${side === 'home' ? '祖国で売ると組織が分け前を取る。' : ''}</div>
+    <div class="mute" style="font-size:11px">売れるのは${side === 'home' ? '敵国' : '祖国'}の品。行き先で禁制なら満額、禁制でなければ6割。${side === 'home' ? '祖国で売ると組織が分け前を取る。' : ''}表向きの品と材料は買値の${Math.round(CONFIG.resaleMult * 10)}割で売り戻せる。</div>
     ${sellAllHtml()}</div>`;
   // 棚
   for (const st of G.storagesHere(S)) {
@@ -253,10 +257,14 @@ function prepRight() {
 function sellAllHtml() {
   const sellable = S.items.filter((i) => (i.loc.t !== 'trunk' || i.loc.trunk === S.activeTrunk) && G.sellInfo(S, i));
   if (!sellable.length) return '';
-  return `<h3>手元で売れる品</h3>${sellable.map((i) => {
+  const row = (i) => {
     const si = G.sellInfo(S, i);
-    return `<div class="req">${nm(i.kind)}（${i.loc.t === 'trunk' ? 'トランク' : i.loc.t === 'hand' ? '机' : '棚'}）<button class="small" data-act="sell" data-id="${i.id}">売る ${si.net}</button></div>`;
-  }).join('')}`;
+    return `<div class="req">${miniIcon(i.kind, 'inline')} ${nm(i.kind)}（${i.loc.t === 'trunk' ? 'トランク' : i.loc.t === 'hand' ? '机' : '棚'}）<button class="small" data-act="sell" data-id="${i.id}">売る ${si.net}</button></div>`;
+  };
+  const goods = sellable.filter((i) => !isResale(i.kind));
+  const resale = sellable.filter((i) => isResale(i.kind));
+  return (goods.length ? `<h3>手元で売れる品</h3>${goods.map(row).join('')}` : '') +
+    (resale.length ? `<h3>売り戻し（買値の${Math.round(CONFIG.resaleMult * 10)}割）</h3>${resale.map(row).join('')}` : '');
 }
 
 function workbenchHtml() {
@@ -284,7 +292,7 @@ function fleaHtml() {
   if (!f.offer) body = '<div class="mute">今日は出物がない。</div>';
   else {
     const td = CONFIG.trunks[f.offer];
-    body = `<div><b>${td.name}</b>　${td.w}×${td.h}　自重${td.selfWeight}　改造枠${td.modSlots}　<b>${td.price}</b></div><div class="mute" style="font-size:11px">${td.note}</div>
+    body = `<div>${trunkIcon(f.offer)} <b>${td.name}</b>　${td.w}×${td.h}　自重${td.selfWeight}　改造枠${td.modSlots}　<b>${td.price}</b></div><div class="mute" style="font-size:11px">${td.note}</div>
       ${f.bought ? '<div>買った。上の「使うトランク」で替えられる。使わない方は隠れ家へ送られる（次の往復から使える）。</div>'
         : `<button data-act="buytrunk" ${S.money < td.price || S.trunks.length >= CONFIG.maxTrunks ? 'disabled' : ''}>買う</button>`}`;
   }
@@ -366,7 +374,7 @@ function endPanel() {
   const e = S.end;
   return `<div class="panel"><h2>季の終わり</h2>
     <div class="big">${esc(e.ending)}</div>
-    ${e.reason ? `<div class="req">第${e.round}往復で途中で終わった。</div>` : `<div class="req">${CONFIG.season.rounds}往復を終えた。</div>`}
+    ${e.reason ? `<div class="req">第${e.round}往復で途中で終わった。</div>` : `<div class="req">${S.roundLimit}往復を終えた。</div>`}
     <div class="req">家庭の信頼 ${S.trust.family}　組織の信頼 ${S.trust.org}</div>
     <div class="req">所持金 ${S.money}　運んだ品 ${S.stats.carried}個　拘束 ${S.stats.arrests}回</div>
     <div style="margin-top:6px"><button class="primary" data-act="newgame">同じ種でもう一季</button> <button data-act="newrandom">別の種で新しい季</button></div></div>`;
@@ -511,7 +519,7 @@ function drawGhost() {
   g.style.height = h * c + 'px';
   g.style.left = d.x - d.gx * c - c / 2 + 'px';
   g.style.top = d.y - d.gy * c - c / 2 + 'px';
-  g.textContent = itemDef(item).name;
+  if (!g.dataset.filled) { g.innerHTML = itemFace(item.kind); g.dataset.filled = '1'; }
   const t = dropTarget();
   g.classList.toggle('bad', !!t && !t.ok);
   document.querySelectorAll('.drop-hover').forEach((el) => el.classList.remove('drop-hover'));
