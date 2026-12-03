@@ -16,7 +16,8 @@ const CP = G.CP;
 let S = null;
 let onNewGame = null;
 // mode: 'items'（品を置く）| 'segs'（仕切りを置く）。view: 'trunk' | 'xray'
-const ui = { selected: null, comp: null, drag: null, mode: 'items', showScale: false, showXray: false };
+// open：拡大して読んでいる紙（null なら机だけ）
+const ui = { selected: null, comp: null, drag: null, mode: 'items', showScale: false, showXray: true, open: null };
 
 export function mount(state, newGameFn) {
   S = state;
@@ -59,10 +60,13 @@ export function render() {
   if (!G.atWorkbench(S)) ui.mode = 'items';
   const kind = screenKind();
   document.body.className = 'scene-' + (kind === 'prep' ? (S.phase === 'prepHome' ? 'home' : 'enemy') : kind === 'checkpoint' ? 'checkpoint' : 'result-' + (S.phase === 'resultEnemy' ? 'enemy' : 'home'));
+  fitCell(kind);
   if (kind === 'checkpoint') {
-    app.innerHTML = `<div class="cp-scene ${S.cp.stage === 'observe' ? 'in-queue' : 'at-window'}"><div class="top">${topBar()}</div>${checkpointScene()}</div>`;
+    app.innerHTML = `<div class="cp-scene ${S.cp.stage === 'observe' ? 'in-queue' : 'at-window'}"><div class="top">${topBar()}</div>${checkpointScene()}</div>${readerHtml()}`;
     return;
   }
+  if (kind === 'prep') { app.innerHTML = prepScene() + readerHtml(); return; }
+  if (kind === 'result') { app.innerHTML = resultScene() + readerHtml(); return; }
   app.innerHTML = `<div class="layout">
     <div class="top">${topBar()}</div>
     <div class="left">${leftPane()}</div>
@@ -113,6 +117,13 @@ const machineList = (m) => Object.keys(m).filter((k) => m[k]).map((k) => CONFIG.
 
 // ---------- 左：新聞・公示 ----------
 function leftPane() {
+  let h = newsPanel() + noticePanel();
+  if (D().notebook) h += notebookPanel();
+  h += `<div class="panel"><h2>${sceneName()}</h2><div class="scene">${sceneLine()}</div></div>`;
+  return h;
+}
+
+function newsPanel() {
   let h = `<div class="panel"><h2>新聞</h2>
     <div>緊張度 <b>${S.tension}</b>（0〜5）</div>
     <h3>祖国に入るときの禁止品目</h3><div>${bannedList(S, 'home').map(banLabel).join('、') || 'なし'}</div>`;
@@ -122,7 +133,14 @@ function leftPane() {
   h += `<h3>記事</h3>${S.news.slice(-6).reverse().map((n) => `<div class="req">第${n.round}往復　${esc(n.text)}</div>`).join('')}`;
   if (S.shortage && S.shortage.round === S.round) h += `<div class="req">今の往復：${nm(S.shortage.kind)}の売値1.5倍</div>`;
   if (S.defectionRound === S.round) h += `<div class="req bad">今の往復：亡命事件の余波で検問の疑いが1から</div>`;
-  h += `</div>`;
+  return h + `</div>`;
+}
+
+function noticePanel() {
+  let h = '';
+  if (S.phase === 'checkpoint' && S.cp.side === 'home') {
+    h += `<div class="panel"><h2>掲示（祖国に入るとき）</h2><h3>禁止品目</h3><div>${bannedList(S, 'home').map(banLabel).join('、') || 'なし'}</div></div>`;
+  }
   const showEnemyNotice = S.phase === 'prepHome' || (S.phase === 'checkpoint' && S.cp.side === 'enemy');
   if (showEnemyNotice) {
     const m = S.phase === 'checkpoint' ? S.cp.machines : S.forecast.machines;
@@ -133,8 +151,6 @@ function leftPane() {
   if (S.phase === 'checkpoint' && S.cp.side === 'home') {
     h += `<div class="panel"><h2>今日の祖国の検問</h2><div class="req">${S.cp.machinesKnown ? `動く検査機：${machineList(S.cp.machines)}（新聞で知った）` : '<span class="mute">どの検査機が動くかは分からない。</span>'}</div></div>`;
   }
-  if (D().notebook) h += notebookPanel();
-  h += `<div class="panel"><h2>${sceneName()}</h2><div class="scene">${sceneLine()}</div></div>`;
   return h;
 }
 
@@ -436,6 +452,15 @@ function prepRight() {
   const side = G.currentSide(S);
   let h = selectedPanel() + compPanel() + forecastPanel() + requestsPanel();
   if (side === 'home' && S.rationNote) h += `<div class="panel"><h2>配給</h2><div class="req">${esc(S.rationNote)}（机の上に置いた）</div></div>`;
+  h += marketPanel() + storagePanels();
+  if (side === 'home') h += workbenchHtml() + devicesShopHtml();
+  if (S.phase === 'prepEnemy') h += fleaHtml();
+  return h + departPanel();
+}
+
+function marketPanel() {
+  const side = G.currentSide(S);
+  let h = '';
   const goods = G.marketList(S);
   const black = side === 'home';
   h += `<div class="panel"><h2>${black ? '闇市' : '敵国の自由市場'}</h2>
@@ -448,12 +473,21 @@ function prepRight() {
     }).join('')}</table>
     <div class="mute" style="font-size:11px">売れるのは${black ? '敵国の品とX線盤' : '祖国の品'}。行き先で禁制なら満額、禁制でなければ6割。${black ? '祖国で売ると組織が分け前を取る。' : ''}表向きの品と材料は買値の${Math.round(CONFIG.resaleMult * 10)}割で売り戻せる。</div>
     ${sellAllHtml()}</div>`;
+  return h;
+}
+
+function storagePanels() {
+  let h = '';
   for (const st of G.storagesHere(S)) {
     const items = G.storageItems(S, st.id);
-    h += `<div class="panel"><h2>${st.name}（${items.length}/${st.capacity}）</h2><div class="list" data-drop="storage:${st.id}">${items.map(chip).join('') || '<span class="mute">空</span>'}</div></div>`;
+    h += `<div class="panel"><h2>${st.name}（${items.length}/${st.capacity}）</h2><div class="list" data-drop="storage:${st.id}">${items.map(chip).join('') || '<span class="mute">空</span>'}</div>
+      <div class="mute" style="font-size:11px">品を選ぶと、机へ・トランクへ動かせる。机の上の品は、この紙の束（机の端の「棚」）へドラッグしてもしまえる。</div></div>`;
   }
-  if (side === 'home') h += workbenchHtml() + devicesShopHtml();
-  if (S.phase === 'prepEnemy') h += fleaHtml();
+  return h;
+}
+
+function departPanel() {
+  let h = '';
   const chk = G.departCheck(S);
   const dest = G.destination(S);
   h += `<div class="panel"><h2>出発</h2>
@@ -611,6 +645,157 @@ function endPanel() {
     <div style="margin-top:6px"><button class="primary" data-act="newgame">同じ種でもう一季</button> <button data-act="newrandom">別の種で新しい季</button></div></div>`;
 }
 
+// ---------- 一画面の机：紙の束と、拡大して読む紙 ----------
+// トランクのマスの大きさを、画面の大きさに合わせる（ページを縦に送らなくて済むように）
+function fitCell(kind) {
+  const t = G.activeTrunk(S);
+  const td = t ? trunkDef(t) : { w: 5, h: 3, layers: 2 };
+  const fb = t && falseBottoms(t).length ? 1 : 0;
+  const cols = td.w * (td.layers + fb);
+  const W = window.innerWidth, H = window.innerHeight;
+  let areaW, areaH;
+  if (W < 820) { areaW = W - 40; areaH = H * 0.32; }
+  else if (kind === 'checkpoint') { areaW = W * 0.5; areaH = H * 0.26; }
+  else { areaW = W - 2 * 210 - 40; areaH = H * 0.5; }
+  const gaps = 70 + (td.layers + fb) * 26;
+  const c = Math.max(18, Math.min(64, Math.floor(Math.min((areaW - gaps) / cols, areaH / (td.h + 1.2)))));
+  document.documentElement.style.setProperty('--cell', c + 'px');
+}
+
+// 紙の束（机の端に置く小さな紙）。クリックで拡大して読む
+function thumb(id, title, sum, attrs = '', cls = '') {
+  return `<button class="thumb ${cls}${ui.open === id ? ' open' : ''}" data-act="open" data-paper="${id}" ${attrs}><span class="t-title">${title}</span><span class="t-sum">${sum}</span></button>`;
+}
+
+function paperBody(id) {
+  const t = G.activeTrunk(S);
+  switch (id) {
+    case 'news': return newsPanel();
+    case 'notice': return noticePanel() || '<div class="panel"><h2>公示</h2><div class="mute">ここには貼られていない。</div></div>';
+    case 'requests': return requestsPanel();
+    case 'forecast': return forecastPanel();
+    case 'notebook': return notebookPanel();
+    case 'market': return marketPanel();
+    case 'shelf': return storagePanels();
+    case 'bench': return workbenchHtml() + devicesShopHtml();
+    case 'xray': return t ? devicesView(t) : '';
+    case 'flea': return fleaHtml();
+    case 'comp': return compPanel();
+    case 'decl': return bottomPane();
+    case 'ration': return `<div class="panel"><h2>配給</h2><div class="req">${esc(S.rationNote || '')}（机の上に置いた）</div></div>`;
+    case 'cplog': {
+      const log = S.phase === 'checkpoint' ? S.cp.log : S.result?.log || [];
+      return `<div class="panel"><h2>窓口の記録</h2><div class="log">${log.map(logLine).join('') || '<div class="mute">まだ何もない。</div>'}</div></div>`;
+    }
+    case 'stake': return t ? `<div class="panel"><h2>このトランクにかけた額</h2>${stakeLine(t)}</div>` : '';
+  }
+  return '';
+}
+
+function readerHtml() {
+  if (!ui.open) return '';
+  const body = paperBody(ui.open);
+  if (!body) { ui.open = null; return ''; }
+  return `<div class="reader" data-act="close-reader"><div class="paper big">
+    <button class="reader-close" data-act="close-reader">閉じる ×</button>${body}</div></div>`;
+}
+
+const shortMachines = (m) => ['xray', 'dog'].map((k) => (m?.[k] ? CONFIG.checks[k] : null)).filter(Boolean).join('・') || 'X線・犬なし';
+
+// 準備画面：机の中央にトランク、左右に紙の束、手前に机の上の品と申告書と出発
+function prepScene() {
+  const side = G.currentSide(S);
+  const t = G.activeTrunk(S);
+  const home = side === 'home';
+  const left = [];
+  left.push(thumb('news', '新聞', `緊張度 ${S.tension}${S.phase === 'prepEnemy' && S.forecast?.shown ? '・明日の祖国の検問' : ''}`));
+  if (home) left.push(thumb('notice', '公示（敵国の検問）', `明日：${shortMachines(S.forecast?.machines)}`));
+  left.push(thumb('requests', '頼み・ノルマ', S.requests.length ? `${S.requests.length}件・最短 残り${Math.min(...S.requests.map((r) => r.days))}日` : 'なし'));
+  if (D().forecast && t) {
+    const rows = sideEffects(S, t);
+    const warn = rows.filter((r) => !r.ok).length;
+    left.push(thumb('forecast', '見立て表', warn ? `⚠ ${warn}つ` : '副作用なし', '', warn ? 'warn' : ''));
+  }
+  if (D().notebook) left.push(thumb('notebook', '係官の手帳', `${Object.keys(S.notebook || {}).length}人`));
+  const right = [];
+  right.push(thumb('market', home ? '闇市' : '自由市場', home ? `残り${G.blackBuysLeft(S)}品・財布 ${S.money}` : `財布 ${S.money}`));
+  for (const st of G.storagesHere(S)) right.push(thumb('shelf', st.name, `${G.storageItems(S, st.id).length}/${st.capacity}（ここへドラッグ）`, `data-drop="storage:${st.id}"`));
+  if (home) right.push(thumb('bench', '作業台', '改造・部品・書類・機械'));
+  if (home && S.devices.xray && t) right.push(thumb('xray', 'X線の影', '真上から重ねた影'));
+  if (S.phase === 'prepEnemy') right.push(thumb('flea', '蚤の市', S.flea?.offer ? CONFIG.trunks[S.flea.offer].name : '出物なし'));
+  if (D().stakes && t) right.push(thumb('stake', 'かけた額', String(CP.trunkStake(S, t).total)));
+
+  let center = trunkChooser();
+  if (t) {
+    const td = trunkDef(t);
+    const extras = [];
+    if (t.pocket) extras.push('ポケット');
+    for (const [p, name] of Object.entries(CONFIG.cutParts)) if (t.cuts[p]) extras.push(name);
+    if (t.lock) extras.push('隠し錠');
+    center += `<div class="trunk-line">${trunkIcon(t.kind, falseBottoms(t).length ? ['doubleBottom'] : [])} <b>${td.name}</b>　自重${td.selfWeight}・壁${td.wall}・区画${allComps(t).length}/${td.maxComps}　<span class="mute">${td.note}${extras.length ? '　' + extras.join('・') : ''}　見覚え 敵${t.fam.enemy}/祖${t.fam.home}</span></div>`;
+    if (G.atWorkbench(S)) {
+      center += `<div class="modes"><button data-act="mode" data-mode="items" class="small ${ui.mode === 'items' ? 'primary' : ''}">品を置く</button><button data-act="mode" data-mode="segs" class="small ${ui.mode === 'segs' ? 'primary' : ''}">仕切りを置く</button>
+        <span class="mute">${ui.mode === 'segs' ? '格子の線をクリック' : '区画の空いたところをクリックで加工'}</span></div>`;
+    }
+    center += trunkCaseHtml(t);
+  } else center += '<div class="mute">トランクがない。</div>';
+
+  const hand = G.handItems(S);
+  const sum = G.declarationSummary(S);
+  const chk = G.departCheck(S);
+  const dest = G.destination(S);
+  const declSum = sum ? `申告 ${sum.weight + sum.self}${home && S.devices.scale && t ? `／実際 ${CP.actualWeight(S, t)}` : ''}・${sum.items.length}品` : '—';
+  return `<div class="desk-scene">
+    <div class="top">${topBar()}</div>
+    <div class="desk-main">
+      <div class="stack left"><div class="where">${sceneName()}</div>${left.join('')}</div>
+      <div class="desk-center">${center}</div>
+      <div class="stack right">${right.join('')}${selectedPanel() ? `<div class="sel-card">${selectedPanel()}</div>` : ''}</div>
+    </div>
+    <div class="desk-front">
+      <div class="hand-tray"><div class="tray-title">机の上${home && S.rationNote ? `<button class="link" data-act="open" data-paper="ration">配給の紙</button>` : ''}<span class="mute">（ドラッグでトランクへ。R か右クリックで回す）</span></div>
+        <div class="list" data-drop="hand">${hand.map(chip).join('') || '<span class="mute">なし</span>'}</div></div>
+      ${thumb('decl', `申告書（${CONFIG.sides[dest].entering}）`, declSum, '', 'decl-thumb')}
+      <div class="depart-box">
+        ${!chk.ok ? `<div class="bad">${esc(chk.msg)}</div>` : chk.discard ? `<div class="bad">机の上の${chk.discard}個は捨てていく</div>` : chk.store ? `<div class="mute">机の上の${chk.store}個は棚へ</div>` : ''}
+        <button class="primary depart-btn" data-act="depart" ${chk.ok ? '' : 'disabled'}>${CONFIG.sides[dest].entering}検問へ</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+// リザルト：返ってきた結果の紙と精算の紙を机に置く
+function resultScene() {
+  const r = S.result || { lines: [] };
+  let center = '';
+  if (r.cp) {
+    const o = { clean: '素通り', partial: '一部没収', arrest: '拘束' }[r.cp.outcome];
+    center += `<div class="paper result-paper stamped"><h2>${CONFIG.sides[r.side].entering}検問の結果</h2>
+      <div class="big-stamp ${r.cp.outcome}">${{ clean: '通過', partial: '没収', arrest: '拘束' }[r.cp.outcome]}</div>
+      <div class="big ${r.cp.outcome === 'arrest' ? 'bad' : ''}">${o}${r.cp.marked ? '（目をつけられた）' : ''}</div>
+      <div class="req">係官：${r.cp.officer}　最後の疑い ${r.cp.suspicion}</div>
+      ${r.cp.confiscated.length ? `<div class="req">没収：${r.cp.confiscated.join('、')}</div>` : ''}
+      ${r.cp.marked ? '<div class="req">この係官の次の検問では、疑いが1から始まる。</div>' : ''}
+      <button class="link" data-act="open" data-paper="cplog">窓口の記録を読む</button></div>`;
+  }
+  if (r.lines.length) center += `<div class="paper result-paper"><h2>${S.phase === 'resultEnemy' ? '家で' : '精算'}</h2>${r.lines.map((l) => `<div class="req">${esc(l)}</div>`).join('')}</div>`;
+  const ended = S.end && (S.phase === 'end' || S.phase === 'resultHome' || S.phase === 'resultSkip');
+  if (ended) center += endPanel();
+  let btn = '';
+  if (!ended) {
+    const label = S.phase === 'resultEnemy' ? (S.cp.arrested ? '送還される' : '敵国の市場へ') : S.skipNext ? '次の往復へ（動けない）' : '次の往復へ';
+    btn = `<button class="primary depart-btn" data-act="${S.phase === 'resultEnemy' ? 'fromenemy' : 'next'}">${label}</button>`;
+  }
+  return `<div class="desk-scene result">
+    <div class="top">${topBar()}</div>
+    <div class="desk-main">
+      <div class="stack left"><div class="where">${sceneName()}</div><div class="scene-line">${sceneLine()}</div>${thumb('news', '新聞', `緊張度 ${S.tension}`)}${thumb('requests', '頼み・ノルマ', `${S.requests.length}件`)}${D().notebook ? thumb('notebook', '係官の手帳', `${Object.keys(S.notebook || {}).length}人`) : ''}</div>
+      <div class="desk-center result-center">${center}</div>
+      <div class="stack right">${btn}</div>
+    </div>
+  </div>`;
+}
+
 // ---------- 検問所の場面（運び屋の目線） ----------
 // 列で待つあいだは前の人の背中ごしに窓口を見る。窓口では係官と向き合い、カウンターの上で鞄が調べられる。
 function faceHtml(id, scale) {
@@ -628,11 +813,12 @@ function checkpointScene() {
   const lamps = ['lookShallow', 'scale', 'tap', 'xray', 'dog'].map((k) => `<span class="lamp ${known ? (cp.machines[k] ? 'on' : '') : 'unknown'}"><i></i>${CONFIG.checks[k].replace(/（.*）/, '')}${known ? '' : '？'}</span>`).join('');
   const last = [...cp.log].reverse().find((l) => ['step', 'action', 'arrest', 'event'].includes(l.kind));
   const startN = CP.startSuspicion(CP.startSuspicionSources(S, cp.side, cp.officer, t));
+  const banned = bannedList(S, cp.side).map(banLabel);
   let h = `<div class="cp-wall">
     <div class="cp-side">
-      ${cp.side === 'enemy' ? `<div class="paper notice"><div class="pin"></div><div class="redhead">公　示</div><div class="sub">${CONFIG.sides.enemy.entering}ときの禁止品目</div><ul>${bannedList(S, 'enemy').map((k) => `<li>${esc(banLabel(k))}</li>`).join('') || '<li>なし</li>'}</ul></div>`
-        : `<div class="paper notice"><div class="pin"></div><div class="redhead">掲　示</div><div class="sub">${CONFIG.sides.home.entering}ときの禁止品目</div><ul>${bannedList(S, 'home').map((k) => `<li>${esc(banLabel(k))}</li>`).join('') || '<li>なし</li>'}</ul></div>`}
-      <div class="paper clip"><div class="pin"></div><b>新聞より</b><br>${esc(S.news[S.news.length - 1]?.text || '')}</div>
+      ${thumb('notice', cp.side === 'enemy' ? '公示' : '掲示', `禁止：${banned.slice(0, 3).join('・')}${banned.length > 3 ? ` ほか${banned.length - 3}` : ''}`)}
+      ${thumb('news', '新聞より', `緊張度 ${S.tension}`)}
+      ${thumb('requests', '手帳：頼み', `${S.requests.length}件・財布 ${S.money}`)}
     </div>
     <div class="cp-booth ${queue ? 'far' : 'near'}">
       <div class="lampboard"><span class="lb-title">${CONFIG.sides[cp.side].entering}　${queue ? '今日' : '本日'}の検査機${known ? '' : '（分からない）'}</span>${lamps}</div>
@@ -643,7 +829,7 @@ function checkpointScene() {
     <div class="cp-side right">
       <div class="meter-plate"><span>${queue ? '始まりの疑い' : '係官の顔色'}</span>${meter(queue ? startN : cp.suspicion)}
         <div class="req">${queue ? (startN ? CP.startSuspicionSources(S, cp.side, cp.officer, t).join('・') : '何も言われていない') : `調べた段 ${cp.log.filter((l) => l.kind === 'step').length}　残り ${cp.queue.length}段`}</div></div>
-      ${D().notebook ? notebookPanel() : ''}
+      ${D().notebook ? thumb('notebook', '係官の手帳', `${Object.keys(S.notebook || {}).length}人`) : ''}
     </div>
   </div>`;
   h += `<div class="cp-subtitle">${queue ? `前の人が調べられている……${cp.preview.index + 1}段目は<b>${esc(CONFIG.checks[cp.preview.check])}</b>だった。` : esc(last ? spoken(last) : `「${CONFIG.sides[cp.side].entering}のか。鞄を載せろ。」`)}
@@ -654,9 +840,11 @@ function checkpointScene() {
       ${t ? trunkCaseHtml(t) : '<div class="mute">鞄はない。</div>'}
     </div>
     <div class="cp-papers">
-      ${declPaperHtml()}
-      ${cpNotebookHtml()}
       <div class="choices">${cpChoices()}</div>
+      <div class="cp-thumbs">
+        ${thumb('decl', '申告書（書き直せない）', (() => { const sm = G.declarationSummary(S); return sm ? `申告 ${sm.weight + sm.self}・${sm.items.length}品` : '—'; })())}
+        ${thumb('cplog', '窓口の記録', `${cp.log.filter((l) => l.kind === 'step').length}段`)}
+      </div>
     </div>
   </div>`;
   return h;
@@ -766,6 +954,7 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('[data-item]') && el.dataset.act === 'comp') return; // 品のクリックは pointerup で扱う
   const act = el.dataset.act;
   const id = el.dataset.id ? Number(el.dataset.id) : null;
+  if (['depart', 'cross', 'wait', 'finish', 'fromenemy', 'next', 'newgame', 'newrandom', 'trunk'].includes(act)) ui.open = null;
   switch (act) {
     case 'newgame': {
       const v = document.getElementById('seed')?.value || S.seed;
@@ -774,7 +963,11 @@ document.addEventListener('click', (e) => {
     case 'newrandom': return onNewGame(Math.random().toString(36).slice(2, 8));
     case 'mode': ui.mode = el.dataset.mode; return render();
     case 'seg': return run(G.toggleSegment(S, el.dataset.key));
-    case 'comp': ui.comp = ui.comp === el.dataset.key ? null : el.dataset.key; ui.selected = null; return render();
+    case 'comp': ui.comp = el.dataset.key; ui.selected = null; ui.open = 'comp'; return render();
+    case 'open': ui.open = ui.open === el.dataset.paper ? null : el.dataset.paper; return render();
+    case 'close-reader':
+      if (e.target.closest('.paper.big') && !e.target.closest('.reader-close')) return;
+      ui.open = null; return render();
     case 'proc': return run(G.applyProc(S, el.dataset.key, el.dataset.kind));
     case 'mod': {
       const arg = el.dataset.kind === 'hollow' ? document.getElementById('hollowSeg')?.value : undefined;
@@ -845,6 +1038,7 @@ document.addEventListener('pointermove', (e) => {
     d.active = true;
     ui.selected = d.id;
     const g = document.createElement('div');
+    if (ui.open) { ui.open = null; document.querySelector('.reader')?.remove(); }
     g.className = 'ghost item ' + itemDef(S.items.find((i) => i.id === d.id)).cat;
     document.body.appendChild(g);
     d.ghost = g;
@@ -949,5 +1143,9 @@ document.addEventListener('keydown', (e) => {
     const it = S && S.items.find((i) => i.id === ui.selected);
     if (it && it.loc.t === 'trunk' && canDragNow(it)) run(G.rotateItem(S, it.id));
   }
-  if (e.key === 'Escape') { ui.selected = null; ui.comp = null; render(); }
+  if (e.key === 'Escape') { ui.selected = null; ui.comp = null; ui.open = null; render(); }
 });
+
+// 画面の大きさが変わったら描き直す（マスの大きさを合わせ直す）
+let resizeTimer = null;
+window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => S && render(), 150); });
