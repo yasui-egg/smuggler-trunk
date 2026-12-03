@@ -57,6 +57,12 @@ function screenKind() {
 export function render() {
   const app = document.getElementById('app');
   if (!G.atWorkbench(S)) ui.mode = 'items';
+  const kind = screenKind();
+  document.body.className = 'scene-' + (kind === 'prep' ? (S.phase === 'prepHome' ? 'home' : 'enemy') : kind === 'checkpoint' ? 'checkpoint' : 'result-' + (S.phase === 'resultEnemy' ? 'enemy' : 'home'));
+  if (kind === 'checkpoint') {
+    app.innerHTML = `<div class="cp-scene ${S.cp.stage === 'observe' ? 'in-queue' : 'at-window'}"><div class="top">${topBar()}</div>${checkpointScene()}</div>`;
+    return;
+  }
   app.innerHTML = `<div class="layout">
     <div class="top">${topBar()}</div>
     <div class="left">${leftPane()}</div>
@@ -164,11 +170,7 @@ function centerPane() {
       <button data-act="mode" data-mode="segs" class="${ui.mode === 'segs' ? 'primary' : ''}">仕切りを置く</button>
       <span class="mute" style="font-size:12px">${ui.mode === 'segs' ? '格子の線をクリックして仕切り板を置く・外す（区画は長方形、1段3つまで）' : '区画の空いたところをクリックすると加工を選べる'}</span></div>`;
   }
-  h += `<div class="layers">`;
-  for (let l = 0; l < td.layers; l++) h += layerHtml(t, l);
-  if (falseBottoms(t).length) h += fbHtml(t);
-  h += `</div>`;
-  h += hiddenSlotsHtml(t);
+  h += trunkCaseHtml(t);
   if (G.atWorkbench(S) && (S.devices.scale || S.devices.xray)) h += devicesView(t);
   if (screenKind() === 'prep') {
     const hand = G.handItems(S);
@@ -581,7 +583,8 @@ function resultRight() {
   let h = '';
   if (r.cp) {
     const o = { clean: '素通り', partial: '一部没収', arrest: '拘束' }[r.cp.outcome];
-    h += `<div class="panel"><h2>${CONFIG.sides[r.side].entering}検問の結果</h2>
+    h += `<div class="panel stamped"><h2>${CONFIG.sides[r.side].entering}検問の結果</h2>
+      <div class="big-stamp ${r.cp.outcome}">${{ clean: '通過', partial: '没収', arrest: '拘束' }[r.cp.outcome]}</div>
       <div class="big ${r.cp.outcome === 'arrest' ? 'bad' : ''}">${o}${r.cp.marked ? '（目をつけられた）' : ''}</div>
       <div class="req">係官：${r.cp.officer}　最後の疑い ${r.cp.suspicion}</div>
       ${r.cp.confiscated.length ? `<div class="req">没収：${r.cp.confiscated.join('、')}</div>` : ''}
@@ -606,6 +609,124 @@ function endPanel() {
     <div class="req">家庭の信頼 ${S.trust.family}　組織の信頼 ${S.trust.org}</div>
     <div class="req">所持金 ${S.money}　運んだ品 ${S.stats.carried}個　拘束 ${S.stats.arrests}回</div>
     <div style="margin-top:6px"><button class="primary" data-act="newgame">同じ種でもう一季</button> <button data-act="newrandom">別の種で新しい季</button></div></div>`;
+}
+
+// ---------- 検問所の場面（運び屋の目線） ----------
+// 列で待つあいだは前の人の背中ごしに窓口を見る。窓口では係官と向き合い、カウンターの上で鞄が調べられる。
+function faceHtml(id, scale) {
+  const src = CONFIG.faces?.[id];
+  if (!src) return '';
+  return `<img class="face" src="${src}" width="${Math.round(160 * scale)}" height="${Math.round(180 * scale)}" alt="">`;
+}
+
+function checkpointScene() {
+  const cp = S.cp;
+  const od = CONFIG.officers[cp.officer];
+  const queue = cp.stage === 'observe';
+  const t = G.activeTrunk(S);
+  const known = cp.side === 'enemy' || cp.machinesKnown;
+  const lamps = ['lookShallow', 'scale', 'tap', 'xray', 'dog'].map((k) => `<span class="lamp ${known ? (cp.machines[k] ? 'on' : '') : 'unknown'}"><i></i>${CONFIG.checks[k].replace(/（.*）/, '')}${known ? '' : '？'}</span>`).join('');
+  const last = [...cp.log].reverse().find((l) => ['step', 'action', 'arrest', 'event'].includes(l.kind));
+  const startN = CP.startSuspicion(CP.startSuspicionSources(S, cp.side, cp.officer, t));
+  let h = `<div class="cp-wall">
+    <div class="cp-side">
+      ${cp.side === 'enemy' ? `<div class="paper notice"><div class="pin"></div><div class="redhead">公　示</div><div class="sub">${CONFIG.sides.enemy.entering}ときの禁止品目</div><ul>${bannedList(S, 'enemy').map((k) => `<li>${esc(banLabel(k))}</li>`).join('') || '<li>なし</li>'}</ul></div>`
+        : `<div class="paper notice"><div class="pin"></div><div class="redhead">掲　示</div><div class="sub">${CONFIG.sides.home.entering}ときの禁止品目</div><ul>${bannedList(S, 'home').map((k) => `<li>${esc(banLabel(k))}</li>`).join('') || '<li>なし</li>'}</ul></div>`}
+      <div class="paper clip"><div class="pin"></div><b>新聞より</b><br>${esc(S.news[S.news.length - 1]?.text || '')}</div>
+    </div>
+    <div class="cp-booth ${queue ? 'far' : 'near'}">
+      <div class="lampboard"><span class="lb-title">${CONFIG.sides[cp.side].entering}　${queue ? '今日' : '本日'}の検査機${known ? '' : '（分からない）'}</span>${lamps}</div>
+      <div class="window"><div class="lamp-glow"></div>${faceHtml(cp.officer, queue ? 0.75 : 1.4)}${queue ? '<div class="ahead-person"></div>' : ''}</div>
+      <div class="nameplate">${od.name}</div>
+      ${queue ? '<div class="backs"><i class="b1"></i><i class="b2"></i></div>' : ''}
+    </div>
+    <div class="cp-side right">
+      <div class="meter-plate"><span>${queue ? '始まりの疑い' : '係官の顔色'}</span>${meter(queue ? startN : cp.suspicion)}
+        <div class="req">${queue ? (startN ? CP.startSuspicionSources(S, cp.side, cp.officer, t).join('・') : '何も言われていない') : `調べた段 ${cp.log.filter((l) => l.kind === 'step').length}　残り ${cp.queue.length}段`}</div></div>
+      ${D().notebook ? notebookPanel() : ''}
+    </div>
+  </div>`;
+  h += `<div class="cp-subtitle">${queue ? `前の人が調べられている……${cp.preview.index + 1}段目は<b>${esc(CONFIG.checks[cp.preview.check])}</b>だった。` : esc(last ? spoken(last) : `「${CONFIG.sides[cp.side].entering}のか。鞄を載せろ。」`)}
+    ${!queue && D().reasonLog && last?.text?.includes('【理由】') ? `<div class="reason">${esc(last.text.split('【理由】')[1])}</div>` : ''}</div>`;
+  h += `<div class="cp-hands">
+    <div class="cp-trunk ${queue ? 'at-feet' : 'on-counter'}">
+      <div class="cp-label">${queue ? `足もとの鞄　<span class="mute">詰め直しは残り <b>${cp.movesLeft}</b> 手（ドラッグ。R か右クリックで回す）</span>` : 'カウンターの上の鞄'}</div>
+      ${t ? trunkCaseHtml(t) : '<div class="mute">鞄はない。</div>'}
+    </div>
+    <div class="cp-papers">
+      ${declPaperHtml()}
+      ${cpNotebookHtml()}
+      <div class="choices">${cpChoices()}</div>
+    </div>
+  </div>`;
+  return h;
+}
+
+// 段を並べたトランク（革の鞄の中に格子）
+function trunkCaseHtml(t) {
+  const td = trunkDef(t);
+  let h = `<div class="case"><span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span><div class="case-title">${td.name}</div><div class="layers">`;
+  for (let l = 0; l < td.layers; l++) h += layerHtml(t, l);
+  if (falseBottoms(t).length) h += fbHtml(t);
+  h += '</div></div>';
+  return h + hiddenSlotsHtml(t);
+}
+
+// 係官の言葉（字幕）
+function spoken(l) {
+  if (l.kind === 'arrest') return '「こっちへ来い。」';
+  if (l.kind === 'action') return '（' + l.text.replace(/\s*疑い.*$/, '') + '）';
+  if (l.kind === 'event') return '（' + l.text + '）';
+  const lines = {
+    lookShallow: '「上を開けろ。」', lookDeep: '「全部出せ。底までだ。」', xray: '「機械に通す。」', lookComp: '「そこを開けろ。」',
+    scale: '「秤に載せろ。」', dog: '（犬が鞄の周りを嗅ぐ）', tap: '（係官が鞄を叩いて耳を寄せる）',
+  };
+  let s = lines[l.check] || '';
+  if (l.found?.length) s += `　「……これは何だ。」　没収：${l.found.join('、')}`;
+  else if (/合わない/.test(l.text)) s += '　「重さが合わんな。」';
+  else if (/黒い影/.test(l.text)) s += '　「この黒いのは何だ。」';
+  else if (/鈍い音|食い違う/.test(l.text)) s += '　「妙な音だ。」';
+  else if (/吠えた/.test(l.text)) s += '　（犬が吠えた）';
+  else s += '　「……よし。」';
+  return s;
+}
+
+// 手に持った申告書（書き直せない）
+function declPaperHtml(stamp = '') {
+  const sum = G.declarationSummary(S);
+  if (!sum) return '';
+  const side = S.phase === 'checkpoint' ? S.cp.side : G.destination(S);
+  return `<div class="paper decl-paper"><h3>申告書</h3><div class="sub">${CONFIG.sides[side].entering}</div>
+    <table>${sum.items.map((i) => `<tr><td>${esc(itemName(i))}</td><td class="n">${itemDef(i).weight}</td></tr>`).join('') || '<tr><td>（記入なし）</td><td></td></tr>'}</table>
+    <div class="total"><span>品 ${sum.weight}＋鞄 ${sum.self}</span><span>計 ${sum.weight + sum.self}</span></div>${stamp}</div>`;
+}
+
+// 手帳：頼み・気をつけること・窓口で聞こえたこと・財布
+function cpNotebookHtml() {
+  const cp = S.cp;
+  const req = S.requests.map((r) => `${r.type === 'family' ? '家' : '組'}：${nm(r.kind)}（残${r.days}日）`);
+  const heard = cp.log.filter((l) => l.kind !== 'start').map((l) => `<div class="heard ${l.kind}">${esc(l.text)}</div>`);
+  return `<div class="paper notebook"><b>手帳</b><div>${req.join('<br>') || '頼みなし'}</div>
+    <div class="money">財布 ${S.money}</div>
+    ${heard.length ? `<div class="heard-list">${heard.join('')}</div>` : ''}</div>`;
+}
+
+function cpChoices() {
+  const cp = S.cp;
+  if (cp.stage === 'observe') {
+    return `<button class="choice go" data-act="cross">列を進んで窓口へ<small>手順は3段。分かったのは前の人の1段だけ</small></button>
+      <button class="choice" data-act="wait" ${CP.canWait(S) ? '' : 'disabled'}>今日は列を離れる<small>明日また並ぶ（残り${CONFIG.checkpoint.maxWaits - cp.waits}回）。当番と検査機が変わる。品の値が1割下がり、期限が1日進む</small></button>`;
+  }
+  if (CP.readyToFinish(S)) return `<button class="choice ${cp.arrested ? 'bad' : 'go'}" data-act="finish">${cp.arrested ? '連れて行かれる' : '申告書を受け取る'}</button>`;
+  if (!cp.awaitAction) return '';
+  const label = { none: '黙って待つ', docs: '家族の書類を見せる（疑い−1）', chat: '昔話を持ち出す（疑い−1）' };
+  let h = '';
+  for (const a of CP.availableActions(S)) {
+    if (a.id === 'offer') for (const i of a.items) h += `<button class="choice bad" data-act="cpact" data-a="offer" data-id="${i.id}">自分から差し出す：${esc(nm(i.kind))}<small>疑い−1</small></button>`;
+    else if (a.id === 'bribe') h += `<button class="choice" data-act="cpact" data-a="bribe">札を申告書に挟んで滑らせる${a.cost ? `（${a.cost}）` : ''}</button>`;
+    else h += `<button class="choice" data-act="cpact" data-a="${a.id}">${label[a.id] || esc(a.label)}</button>`;
+  }
+  return h + `<div class="mute choice-note">${cp.queue.length ? 'このあと次の段へ' : '最後の段'}</div>`;
 }
 
 // ---------- 下：申告書 ----------

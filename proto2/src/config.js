@@ -292,6 +292,9 @@ export const CONFIG = {
     orgZero: '組織に切られた',
   },
 
+  // 係官の顔（仮）：灰市から写した絵。色は画面で落として出す
+  faces: { rules: 'assets/faces/rules.jpg', dogman: 'assets/faces/dogman.jpg', oldman: 'assets/faces/oldman.jpg', young: 'assets/faces/young.jpg' },
+
   icons: {
     imagePx: 32,
     colors: {
